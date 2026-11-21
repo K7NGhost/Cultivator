@@ -1,4 +1,5 @@
 mod generation;
+pub(crate) mod images;
 mod query;
 mod retrieval;
 pub(crate) mod store;
@@ -72,7 +73,7 @@ pub async fn ask_case_chat(
     if request.question.trim().is_empty()
         || request.question.len() > 4096
         || request.request_id.len() > 100
-        || request.stage.is_some_and(|s| s > 2)
+        || request.stage.is_some_and(|s| s > 3)
     {
         return Err("Enter a question up to 4096 bytes and a valid evidence scope.".into());
     }

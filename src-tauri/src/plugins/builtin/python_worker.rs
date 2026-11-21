@@ -23,8 +23,9 @@ impl PythonWorker {
         let mut command = Command::new(python);
         runtime::configure_worker(&mut command);
         command
-            .args(["-I", "-B", "-u", "-c", script])
-            .args(arguments)
+            // Embedded CLIP, face and vector code exceeds Windows' 32 KiB
+            // command-line limit. Bootstrap over stdin before normal IPC.
+            .args(["-I", "-B", "-u", "-c", "import json,sys; payload=json.loads(sys.stdin.readline()); sys.argv=['-c']+payload['arguments']; exec(compile(payload['script'],'<cultivator-worker>','exec'),globals())"])
             .env("PYTHONIOENCODING", "utf-8")
             .env("HF_HUB_OFFLINE", "1")
             .env("TRANSFORMERS_OFFLINE", "1")
@@ -38,10 +39,19 @@ impl PythonWorker {
         );
         #[cfg(windows)]
         let job = WorkerJob::attach(&child)?;
-        let input = child
+        let mut input = child
             .stdin
             .take()
             .ok_or("Python worker input unavailable")?;
+        serde_json::to_writer(
+            &mut input,
+            &serde_json::json!({"script":script,"arguments":arguments}),
+        )
+        .map_err(|e| format!("Cannot initialize Python worker: {e}"))?;
+        input
+            .write_all(b"\n")
+            .and_then(|_| input.flush())
+            .map_err(|e| format!("Cannot initialize Python worker: {e}"))?;
         let output = child
             .stdout
             .take()
@@ -141,6 +151,24 @@ impl Drop for WorkerJob {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires CULTIVATOR_IOS_TEST_PYTHON"]
+    fn embedded_code_and_arguments_can_exceed_windows_command_line_limit() {
+        let python = std::path::PathBuf::from(std::env::var("CULTIVATOR_IOS_TEST_PYTHON").unwrap());
+        let script = format!(
+            "# {}\nimport json,sys\nmarker=object()\nprint(json.dumps({{'length':len(sys.argv[1]),'registered':sys.modules[__name__].marker is marker}}),flush=True)",
+            "x".repeat(40000)
+        );
+        let worker = PythonWorker::start(&python, &script, &["x".repeat(40000)]).unwrap();
+        let response = worker
+            .responses
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        assert_eq!(response["length"], 40000);
+        assert_eq!(response["registered"], true);
+    }
 
     #[test]
     #[ignore = "requires CULTIVATOR_IOS_TEST_PYTHON"]

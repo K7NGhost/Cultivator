@@ -5,6 +5,7 @@ use std::{
 };
 mod engine;
 pub(crate) use engine::index_root as engine_root;
+pub(crate) mod images;
 mod persistence;
 pub(crate) mod search;
 mod store;

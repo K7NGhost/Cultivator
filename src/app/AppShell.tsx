@@ -18,6 +18,7 @@ import { CaseProvider, useCases } from "@/features/cases";
 import { EvidenceProvider } from "@/features/evidence";
 import { FilesPage } from "@/features/files/pages/FilesPage";
 import { MediaPage } from "@/features/media/pages/MediaPage";
+import { CsamImageRevealProvider } from "@/features/media/components/CsamImageBlur";
 import { MapTabsPage } from "@/features/mapping/pages/MapTabsPage";
 import { TimelinePage } from "@/features/timeline/pages/TimelinePage";
 import { PluginsPage } from "@/features/plugins/pages/PluginsPage";
@@ -112,7 +113,9 @@ function AppShellContent() {
           <ModeToggle />
         </header>
         <main className="min-h-0 flex-1 overflow-hidden">
-          <PersistentWorkspace />
+          <CsamImageRevealProvider key={activeCase?.databasePath ?? "no-case"}>
+            <PersistentWorkspace />
+          </CsamImageRevealProvider>
         </main>
       </SidebarInset>
       <StartupLoadingOverlay />

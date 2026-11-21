@@ -18,6 +18,13 @@ class TokenBudget:
 
 
 class ChatPrompt(unittest.TestCase):
+    def test_image_candidates_are_typed_and_never_presented_as_visual_observations(self):
+        source = {"id": "E1", "kind": "image", "source": "/photos.zip!/photo.jpg", "body": 'Image retrieval candidate\n{"matchingBasis":"CLIP similarity","name":"photo.jpg"}'}
+        text = chat.prompt("Show relevant images", [], [source])
+        self.assertIn('"kind": "image"', text)
+        self.assertIn("cannot inspect images", chat.SYSTEM)
+        self.assertIn("Similarity scores and automatic labels are not proof", chat.SYSTEM)
+
     def test_artifact_fields_and_literal_codes_reach_the_prompt_without_double_json_encoding(self):
         fields = {"package": "org.example.resale", "value": "Exclusive code SAMPLE123"}
         source = {"id": "E1", "source": "/fixture.zip", "artifactId": "record-1", "rowIndex": 38, "body": "FCM Dump\n" + json.dumps(fields)}

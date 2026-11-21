@@ -175,6 +175,7 @@ pub(super) struct QueryPlan {
     pub anchors: Vec<String>,
     terms: Vec<String>,
     codes: bool,
+    images: bool,
 }
 
 impl QueryPlan {
@@ -249,6 +250,21 @@ impl QueryPlan {
             .iter()
             .chain(words(previous).iter())
             .any(|word| CODES.contains(&word.as_str()));
+        let images = current.iter().chain(words(previous).iter()).any(|word| {
+            [
+                "image",
+                "images",
+                "photo",
+                "photos",
+                "photograph",
+                "photographs",
+                "picture",
+                "pictures",
+                "screenshot",
+                "screenshots",
+            ]
+            .contains(&word.as_str())
+        });
         let mut terms = unique(current.into_iter().chain(topic_words), 24);
         if terms.iter().any(|word| word.starts_with("phone")) {
             terms.extend(["phone", "handset", "mobile", "bluetooth"].map(str::to_owned));
@@ -288,6 +304,7 @@ impl QueryPlan {
             anchors,
             terms,
             codes,
+            images,
         }
     }
 
@@ -301,6 +318,7 @@ impl QueryPlan {
         let tokens: HashSet<_> = words(&body).into_iter().collect();
         let code = self.codes && CODES.iter().any(|word| tokens.contains(*word));
         usize::from(anchored) * 100
+            + usize::from(self.images && hit["kind"] == "image") * 30
             + usize::from(code) * 20
             + usize::from(code && hit["stage"] == "1") * 5
             + self
@@ -316,6 +334,18 @@ impl QueryPlan {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn image_requests_prioritize_image_candidates_without_promoting_them_for_code_questions() {
+        let image = json!({"kind":"image","body":"CLIP image candidate: photo.jpg"});
+        let text = json!({"stage":"1","body":"A message about photos"});
+        let plan = QueryPlan::new("Show photos of a vehicle", &[]);
+        assert!(plan.relevance(&image) > plan.relevance(&text));
+        assert_eq!(
+            QueryPlan::new("Find a discount code", &[]).relevance(&image),
+            0
+        );
+    }
 
     fn history() -> Vec<Value> {
         vec![

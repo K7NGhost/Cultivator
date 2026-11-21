@@ -1350,6 +1350,17 @@ async fn run_builtin_plugin_stage(
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let progress_plugin_id = plugin_id.clone();
     let python_root = python_runtime_directory(app_handle)?;
+    let image_vectors = if plugin_id == "image-metadata" {
+        let database = pool.connect_options().get_filename().to_path_buf();
+        let mut keep: Vec<String> = sqlx::query_scalar("SELECT DISTINCT job_id FROM media_gallery_items WHERE datasource_id=? UNION SELECT id FROM plugin_jobs WHERE datasource_id=? AND status IN ('queued','running')")
+            .bind(&datasource.id).bind(&datasource.id).fetch_all(pool).await.map_err(|e| e.to_string())?;
+        keep.push(job.id.clone());
+        Some(
+            serde_json::json!({"root":crate::indexing::images::index_root(&database),"datasourceId":datasource.id,"jobId":job.id,"keepJobs":keep}),
+        )
+    } else {
+        None
+    };
     let output = tauri::async_runtime::spawn_blocking(move || {
         let mut reporter = |progress: builtin::BuiltinPluginProgress| {
             if progress.total == 0 && progress.completed == 0 && progress.message.is_none() {
@@ -1375,6 +1386,7 @@ async fn run_builtin_plugin_stage(
         );
 
         context.python_root = Some(python_root);
+        context.image_vectors = image_vectors;
         plugin.run(&mut context)?;
         Ok::<_, String>(context.into_effects())
     })

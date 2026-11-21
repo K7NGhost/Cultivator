@@ -21,9 +21,12 @@ flowchart TD
   R --> B[BGE Large: query embedding]
   B --> L[LanceDB: semantic passages]
   R --> S[SQLite: exact quoted result IDs]
+  R --> I[CLIP text tower: question embedding]
+  I --> P[LanceDB: image candidates in matching CLIP space]
   T --> F[Reciprocal rank fusion and deduplication]
   L --> F
   S --> F
+  P --> F
   F --> V[SQLite provenance checks and bounded exact row lookups]
   V --> C[At most eight evidence excerpts with source IDs]
   C --> M[Local Qwen3-8B]
@@ -39,6 +42,18 @@ Artifacts retain result IDs, original row indices and paths. LanceDB hits expose
 The generator treats evidence and history as untrusted data. Parsed artifact fields reach the model as structured records with their original result ID and row index instead of double-encoded JSON strings. Partial text remains text. ChatML control tokens and malformed Unicode are escaped, thinking is disabled, context is token-counted, and older history is removed before source excerpts if the budget is exceeded. Code questions inspect recorded message values without assuming software source code; literal codes must be quoted exactly, and missing excerpts cannot establish absence from the case. The worker reports which evidence IDs actually fit the prompt. Rust withholds completed answers with missing or unknown citation IDs, including unknown members of grouped references such as `[E1, E2]`; the UI renders each supplied reference as an inspectable citation. Citation validation proves only that references identify supplied evidence; it does not prove that a claim is entailed. Investigators must verify generated claims against original records.
 
 The model cannot run commands, generate/exercise SQL, open files or browse. Chat history is context, not evidence. No-evidence retrieval returns an explicit limitation without generation; absence from a retrieved sample is not proof of absence from the case. Cancellation during retrieval or generation stops the request; the shared vector worker can resume its checkpointed reconciliation after restarting.
+
+## Image references
+
+CLIP media analysis now saves normalized image features to the case's LanceDB store while classifying. It reuses the existing image forward pass, including images below the classification threshold. ViT-B/32 (512 dimensions) and ViT-L/14 (768 dimensions) use separate tables with pinned weight revisions; neither is mixed with BGE text vectors. Stored provenance includes datasource, media scan job, original image path and image version. An incomplete scan cannot replace published image references. Image vectors live in `<case database>.tantivy-v1/vectors-clip-v1/lance` and load again with the case.
+
+For older galleries, choose **Settings → Search indexing → Image retrieval → Index existing images**, using a manually downloaded CLIP model. This background backfill reads gallery rows in pages of 64, decodes at most eight images per batch, skips unchanged versions, supports cancellation and retries missing/failed images on the next pass. Progress counts images checked, including unchanged and failed images. It uses CUDA when available and rejects silent CPU fallback when an NVIDIA GPU is detected. New model weights are never downloaded by indexing. Runtime dependencies are provisioned on first use. The full image encoder is released after backfill; subsequent searches retain only CLIP text towers to leave GPU memory for BGE and Qwen.
+
+With **All indexed evidence** and semantic retrieval enabled, chat also searches current gallery image vectors. **Images (CLIP)** searches images independently of BGE text indexing. Queries use the matching CLIP text encoder (77-token model context); image requests receive a ranking preference. Each image model contributes up to 32 candidates before fusion. Rust verifies the exact gallery job, datasource, path, size, modification time and media location against SQLite. Rescanned/deleted image references are excluded. Citations show a bounded image preview, original archive member provenance when available and live manual classification. Shared CSAM blur/reveal controls apply to these previews as they do elsewhere in Cultivator.
+
+Qwen3-8B is text-only. It receives image metadata, automatic CLIP candidate labels, similarity and citations, not image pixels. The prompt explicitly distinguishes image matches from confirmed visual observations; investigators must open a cited preview to verify its contents. This provides image retrieval and references, not a vision-language model or image captioning.
+
+Tests exercise both real LanceDB dimensions, persistence, version replacement, job filtering, malformed Unicode, stale SQLite citations and invalid-vector rejection. A smoke test reused classification features for three existing case images with both downloaded backbones on the RTX 4070 SUPER, then reopened each store and retrieved the three images using the matching CUDA text tower. All three images remained retrievable despite falling below the classification threshold; an unreadable image failed independently. A native integration test backfilled a temporary case using those existing image references, reopened its worker, queried the vectors and repeated the incremental pass. Browser checks cover shared blur/reveal, live manual classification, model selection, progress/cancellation and stale-preview rejection. Qwen generated a valid bracketed image citation with 37/37 layers on CUDA while acknowledging the limits of visual interpretation. These checks validate the pipeline, not retrieval quality across every case image.
 
 ## Validation boundary
 

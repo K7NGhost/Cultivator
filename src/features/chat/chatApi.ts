@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-export interface EvidenceSource { id: string; group: string; recordId?: string; artifactId?: string; rowIndex?: number; stage: string; source: string; body: string; chunk: number; methods: string[]; verified?: boolean; label?: string }
+export interface EvidenceSource { id: string; group: string; recordId?: string; artifactId?: string; rowIndex?: number; stage: string; source: string; body: string; chunk: number; methods: string[]; verified?: boolean; label?: string; kind?: "image"; datasourceId?: string; jobId?: string; imagePath?: string; imageSize?: number; imageModified?: number | null; imageMediaPath?: string; modelId?: string; distance?: number }
 export interface ChatMessage { id: string; role: "user" | "assistant"; body: string; sources: EvidenceSource[]; warnings: string[]; createdAt?: string }
 export interface Conversation { id: string; title: string; updatedAt: string }
 export interface ChatReply { conversationId: string; message: ChatMessage }

@@ -48,7 +48,7 @@ import {
 } from "@/features/datasources";
 import type { DataSourceRecord } from "@/features/datasources";
 import { MediaImagePreview } from "../components/MediaImagePreview";
-import { CsamImageBlurToggle, CsamImageRevealProvider, useCsamImageReveal } from "../components/CsamImageBlur";
+import { CsamImageBlurToggle, useCsamImageReveal } from "../components/CsamImageBlur";
 import { DirectorySearch } from "../components/DirectorySearch";
 import { HashsetPanel } from "../components/HashsetPanel";
 import { listHashsetHitMediaPage, type HashsetFilter } from "../services/hashsetRepository";
@@ -464,7 +464,6 @@ export function MediaPage() {
   </>;
 
   return (
-    <CsamImageRevealProvider key={activeCase?.databasePath ?? "no-case"}>
     <div className="flex h-full min-h-0 flex-col bg-background">
       <section className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -658,7 +657,6 @@ export function MediaPage() {
       </Suspense>}
       <VideoPlayerSheet item={galleryActive ? playerItem : null} onOpenChange={setPlayerItem} />
     </div>
-    </CsamImageRevealProvider>
   );
 }
 

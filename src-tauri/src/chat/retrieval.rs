@@ -24,7 +24,7 @@ pub(super) fn fuse(lists: &[(String, Vec<Value>)]) -> Vec<Value> {
     rows.into_iter()
         // Keep each bounded search's candidates until query-aware reranking;
         // truncating here can discard the focused match before it is scored.
-        .take(192)
+        .take(320)
         .map(|(_, mut row, methods)| {
             row["methods"] = json!(methods);
             row
@@ -33,6 +33,9 @@ pub(super) fn fuse(lists: &[(String, Vec<Value>)]) -> Vec<Value> {
 }
 
 async fn verify(pool: &sqlx::SqlitePool, hit: &mut Value) -> Result<bool, String> {
+    if hit["kind"] == "image" {
+        return super::images::verify(pool, hit).await;
+    }
     if hit["stage"] != "1" {
         return Ok(true);
     }
@@ -99,6 +102,9 @@ pub(super) async fn retrieve(
         .map(|query| ("Focused Tantivy", query))
         .chain(std::iter::once(("Tantivy", &plan.keywords)));
     for (method, keyword) in searches.filter(|(_, query)| !query.is_empty()) {
+        if stage == Some(3) {
+            continue;
+        }
         let request = crate::indexing::search::SearchRequest {
             database: database.into(),
             query: keyword.clone(),
@@ -120,7 +126,7 @@ pub(super) async fn retrieve(
             Err(error) => warnings.push(format!("Keyword retrieval unavailable: {error}")),
         }
     }
-    if semantic {
+    if semantic && stage != Some(3) {
         let request = crate::indexing::search::SearchRequest {
             database: database.into(),
             query: plan.semantic.clone(),
@@ -128,7 +134,7 @@ pub(super) async fn retrieve(
             offset: 0,
             limit: 64,
         };
-        match crate::indexing::vectors::search_with_cancel(request, Some(cancelled)).await {
+        match crate::indexing::vectors::search_with_cancel(request, Some(cancelled.clone())).await {
             Ok(data) => lists.push((
                 "LanceDB".into(),
                 data["hits"].as_array().cloned().unwrap_or_default(),
@@ -136,6 +142,27 @@ pub(super) async fn retrieve(
             Err(error) => warnings.push(format!(
                 "Semantic retrieval unavailable; keyword results only: {error}"
             )),
+        }
+    }
+    if (semantic && stage.is_none()) || stage == Some(3) {
+        match crate::indexing::images::search(database, &plan.semantic, cancelled).await {
+            Ok((hits, notes)) => {
+                warnings.extend(notes);
+                for model in crate::indexing::images::MODELS {
+                    let rows: Vec<_> = hits
+                        .iter()
+                        .filter(|hit| hit["modelId"] == model)
+                        .cloned()
+                        .collect();
+                    if !rows.is_empty() {
+                        lists.push((format!("CLIP {model}"), rows));
+                    }
+                }
+                if stage == Some(3) && hits.is_empty() {
+                    warnings.push("No current image vectors found. Run CLIP media classification or index existing images in Options.".into());
+                }
+            }
+            Err(error) => warnings.push(format!("Image retrieval unavailable: {error}")),
         }
     }
     let pool = crate::plugins::open_case_database(database).await?;

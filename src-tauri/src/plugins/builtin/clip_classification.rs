@@ -43,15 +43,16 @@ pub(super) fn classify(
             .get("clipModel")
             .and_then(|value| value.as_str())
             .unwrap_or("openclip-vit-b-32")
+            .to_owned()
     } else {
-        "openclip-vit-l-14"
+        "openclip-vit-l-14".to_owned()
     };
-    let architecture = match model_id {
+    let architecture = match model_id.as_str() {
         "openclip-vit-b-32" => "ViT-B-32",
         "openclip-vit-l-14" => "ViT-L-14-quickgelu",
         _ => return Err("Invalid OpenCLIP model selection.".into()),
     };
-    let directory = models::require(&root.join("models"), model_id)?;
+    let directory = models::require(&root.join("models"), &model_id)?;
     let nsfw_model = if classify_nsfw {
         Some(models::require(&root.join("models"), "nsfw-clip")?)
     } else {
@@ -85,17 +86,7 @@ pub(super) fn classify(
             "Preparing {analysis_label} classification (first run may install Python dependencies)"
         ),
     );
-    let mut dependencies = vec![
-        "torch==2.7.1",
-        "torchvision==0.22.1",
-        "open_clip_torch==3.3.0",
-        "numpy==2.2.6",
-        "Pillow==12.3.0",
-        "pillow-heif==1.4.0",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
+    let mut dependencies = crate::indexing::images::dependencies();
     let detect_faces = context
         .options
         .get("detectFaces")
@@ -107,7 +98,7 @@ pub(super) fn classify(
         None
     };
     let (workers, batch_size) = super::analysis_limits(context);
-    let config = serde_json::json!({"workers": workers, "batchSize": batch_size, "faceModel": face_model, "nsfwModel": nsfw_model, "nsfwBackbone": nsfw_backbone, "clipCategories": classify_clip});
+    let config = serde_json::json!({"workers": workers, "batchSize": batch_size, "faceModel": face_model, "nsfwModel": nsfw_model, "nsfwBackbone": nsfw_backbone, "clipCategories": classify_clip, "imageVectors":context.image_vectors,"modelId":model_id,"requireCuda":runtime::nvidia_available()});
     let started = std::time::Instant::now();
     let python = runtime::prepare_with_cancellation(
         &root,
@@ -126,6 +117,7 @@ pub(super) fn classify(
             TAXONOMY.into(),
             config.to_string(),
             include_str!("../../scripting/worker/face_detection.py").into(),
+            include_str!("../../scripting/worker/image_vectors.py").into(),
         ],
     )?;
     let ready = worker.receive(context, Duration::from_secs(300))?;
@@ -151,6 +143,8 @@ pub(super) fn classify(
     let mut nsfw_matches = 0;
     let mut face_failed = 0;
     let mut with_faces = 0;
+    let mut vector_stored = 0u64;
+    let mut vector_failed = 0u64;
     for (chunk_index, chunk) in gallery.photos.chunks_mut(128).enumerate() {
         if context.is_cancelled() {
             return Err("Plugin run cancelled.".into());
@@ -161,7 +155,8 @@ pub(super) fn classify(
                 context.cancelled,
             )?;
         }
-        worker.send(&serde_json::json!({"paths": chunk.iter().map(|item| &item.media_path).collect::<Vec<_>>()}))?;
+        worker.send(&serde_json::json!({"paths": chunk.iter().map(|item| &item.media_path).collect::<Vec<_>>(),
+            "images":chunk.iter().map(|item| serde_json::json!({"path":item.path,"mediaPath":item.media_path,"name":item.name,"size":item.size,"modifiedMs":item.modified_ms})).collect::<Vec<_>>()}))?;
         let response = worker.receive(context, Duration::from_secs(300))?;
         let responses = response["results"]
             .as_array()
@@ -171,6 +166,19 @@ pub(super) fn classify(
         }
         for (offset, (item, response)) in chunk.iter_mut().zip(responses).enumerate() {
             let index = chunk_index * 128 + offset;
+            if context.image_vectors.is_some() {
+                if response["embeddingStored"] == true {
+                    vector_stored += 1;
+                } else {
+                    vector_failed += 1;
+                    if let Some(error) = response["embeddingError"].as_str() {
+                        item.metadata.push(MediaMetadataField {
+                            label: "CLIP image vector error".into(),
+                            value: error.into(),
+                        });
+                    }
+                }
+            }
             if detect_faces {
                 let faces = serde_json::from_value(response["faces"].clone())
                     .map_err(|e| format!("Invalid face results: {e}"))?;
@@ -270,6 +278,15 @@ pub(super) fn classify(
                 );
             }
         }
+    }
+    if context.image_vectors.is_some() {
+        context.progress(total, total, "Finalizing CLIP image vector index");
+        worker.send(&serde_json::json!({"op":"finish"}))?;
+        let result = worker.receive(context, Duration::from_secs(600))?;
+        if let Some(error) = result["error"].as_str() {
+            return Err(format!("Cannot finalize image vectors: {error}"));
+        }
+        context.log(if vector_failed > 0 { "warn" } else { "info" },format!("Stored {vector_stored} CLIP image embeddings for case chat; {vector_failed} failed. Features were reused from media analysis."));
     }
     if classify_nsfw {
         context.log(if nsfw_failed > 0 { "warn" } else { "info" }, format!("NSFW classifier checked {total} images; {nsfw_matches} flagged at threshold 0.5; {nsfw_failed} failed. Scores are separate from CLIP similarity and manual classifications."));

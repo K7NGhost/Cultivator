@@ -100,6 +100,15 @@ def main():
     torch.set_num_interop_threads(1)
     pillow_heif.register_heif_opener(depth_images=False, aux_images=False, decode_threads=1)
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if config.get("requireCuda") and device != "cuda":
+        raise RuntimeError("NVIDIA GPU detected but OpenCLIP CUDA is unavailable. Repair the media runtime.")
+    vector_config = config.get("imageVectors")
+    vector_store = None
+    if vector_config:
+        namespace = {"__name__": "image_vector_store"}
+        exec(sys.argv[7], namespace)
+        vector_store = namespace["ImageVectorStore"](vector_config["root"], config["modelId"])
+        vector_store.prune(vector_config["datasourceId"], vector_config["keepJobs"])
     batch_size = min(config.get("batchSize", 32), 128) if device == "cuda" else min(8, workers)
     if architecture.startswith("ViT-L"):
         batch_size = min(batch_size, 32)
@@ -196,7 +205,8 @@ def main():
                     raise
                 except Exception as error:
                     nsfw_error = str(error)
-            return list(zip(scores, nsfw_scores, [nsfw_error] * len(tensors)))
+            image_vectors = torch.nn.functional.normalize(embedding.float(), dim=-1).cpu().tolist() if vector_store else [None] * len(tensors)
+            return list(zip(scores, nsfw_scores, [nsfw_error] * len(tensors), image_vectors))
         except torch.cuda.OutOfMemoryError:
             if len(tensors) == 1:
                 raise
@@ -220,10 +230,17 @@ def main():
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for line in sys.stdin:
             request = json.loads(line)
+            if request.get("op") == "finish":
+                try:
+                    emit({"total": vector_store.finish() if vector_store else 0})
+                except Exception as error:
+                    emit({"error": str(error)})
+                continue
             paths = request.get("paths", [request.get("path")])
             # Rust bounds requests to 128 images. Decode the next images while the GPU runs.
             pending = [pool.submit(prepare, path) for path in paths]
             results = []
+            stored_records, stored_vectors, stored_results = [], [], []
             offset = 0
             while offset < len(pending):
                 prepared = [future.result() for future in pending[offset:offset + batch_size]]
@@ -231,12 +248,17 @@ def main():
                 valid = [tensor for tensor, _, error in prepared if error is None]
                 try:
                     scores = iter(encode(valid)) if valid else iter([])
-                    for _, face, error in prepared:
+                    for batch_offset, (_, face, error) in enumerate(prepared):
                         if error:
                             result = {"error": error}
                         else:
-                            similarities, nsfw_score, nsfw_error = next(scores)
+                            similarities, nsfw_score, nsfw_error, image_vector = next(scores)
                             result = {"classifications": select_matches(similarities, taxonomy, threshold)} if classify_clip else {}
+                            if vector_store:
+                                record = request["images"][offset - len(prepared) + batch_offset]
+                                stored_records.append({**record, "datasourceId": vector_config["datasourceId"], "jobId": vector_config["jobId"]})
+                                stored_vectors.append(image_vector)
+                                stored_results.append(result)
                             if nsfw_head:
                                 result.update({"nsfwError": nsfw_error} if nsfw_error else {"nsfwScore": nsfw_score})
                         if analyzer:
@@ -244,6 +266,14 @@ def main():
                         results.append(result)
                 except Exception as error:
                     results.extend({"error": str(error), **({"faces": face} if analyzer else {})} for _, face, _ in prepared)
+            if vector_store and stored_records:
+                try:
+                    vector_store.add(stored_records, stored_vectors)
+                    for result in stored_results:
+                        result["embeddingStored"] = True
+                except Exception as error:
+                    for result in stored_results:
+                        result["embeddingError"] = str(error)
             emit({"results": results} if "paths" in request else results[0])
 
 

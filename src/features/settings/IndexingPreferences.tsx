@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { loadIndexingOptions, saveIndexingOptions, type IndexingMode, type IndexingStatus } from "./indexingSettings";
 import { indexingProgress } from "./indexingProgress";
+import { ImageVectorPreferences } from "./ImageVectorPreferences";
 
 export function IndexingPreferences() {
   const { activeCase } = useCases();
@@ -82,6 +83,7 @@ export function IndexingPreferences() {
     </div>
     <p className="text-muted-foreground">{activeCase ? current?.message || "Waiting for indexer status." : "Open a case to index its data sources."}</p>
     <p className="text-muted-foreground">Saved indexes load with each case. Background checks keep the last completed coverage visible and only replace changed records. Completeness includes exclusions. Binary or unreadable files, files above the size limit, and artifact rows above 256 KiB are excluded from text indexing. Text supports UTF-8 and UTF-16 with a BOM; PDF, Office and OCR extraction are not included. Source paths, artifact row identities and overlapping text chunks are retained for future retrieval.</p>
+    <ImageVectorPreferences database={activeCase?.databasePath} />
     {message && <p role="status" className="text-muted-foreground">{message}</p>}
   </section>;
 }

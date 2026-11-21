@@ -148,8 +148,10 @@ export function listMediaDirectories(caseDatabasePath: string, datasourceId: str
   return invoke<MediaDirectory[]>("list_media_directories", { caseDatabasePath, datasourceId, indexed });
 }
 
-export function setMediaClassification(caseDatabasePath: string, sourcePath: string, category: VicCategory | null) {
-  return invoke<void>("set_media_classification", { caseDatabasePath, sourcePath, category });
+export const MEDIA_CLASSIFICATION_CHANGED_EVENT = "cultivator-media-classification-changed";
+export async function setMediaClassification(caseDatabasePath: string, sourcePath: string, category: VicCategory | null) {
+  await invoke<void>("set_media_classification", { caseDatabasePath, sourcePath, category });
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(MEDIA_CLASSIFICATION_CHANGED_EVENT, { detail: { caseDatabasePath, sourcePath, category } }));
 }
 
 export function listCustomClassifications(caseDatabasePath: string) {

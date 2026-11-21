@@ -10,6 +10,7 @@ import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { IndexedRecordPreview } from "@/features/search/components/IndexedRecordPreview";
 import { indexedRecordDisplay } from "@/features/search/utils/indexedRecordDisplay";
 import { ChatAnswer } from "./ChatAnswer";
+import { CitedImageSource } from "./CitedImageSource";
 import { deleteConversation, listConversations, loadConversation, stopChat, type ChatEvent, type ChatMessage, type ChatReply, type Conversation, type EvidenceSource } from "./chatApi";
 
 export function ChatPage() {
@@ -148,13 +149,13 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
         </div>
         <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-3">
           {(!database || !qwenReady) && <p className="mb-2 text-xs text-muted-foreground">{!database ? "Open a case to start a conversation." : <>Download Qwen3-8B in <Link to="/settings" className="text-primary underline">Settings → Models</Link> before chatting.</>}</p>}
-          {semantic && !bgeReady && database && <p className="mb-2 text-[11px] text-muted-foreground">BGE Large is not downloaded. Semantic retrieval may be unavailable; keyword evidence remains available.</p>}
+          {semantic && stage !== "3" && !bgeReady && database && <p className="mb-2 text-[11px] text-muted-foreground">BGE Large is not downloaded. Semantic text retrieval may be unavailable; keyword evidence remains available.</p>}
           {error && <p role="alert" className="mb-2 whitespace-pre-wrap text-xs text-destructive">{error}</p>}
           <form className="rounded-2xl border bg-muted/20 p-3 shadow-sm" onSubmit={event => { event.preventDefault(); void send(); }}>
             <textarea aria-label="Question about this case" className="max-h-40 min-h-16 w-full resize-y bg-transparent text-sm leading-6 outline-none placeholder:text-muted-foreground disabled:opacity-50" maxLength={4096} value={question} disabled={!database || busy} placeholder="Ask about the evidence in this case…" onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
             <div className="flex flex-wrap items-center gap-3">
-              <select aria-label="Chat evidence scope" className="max-w-40 rounded-sm border bg-background px-2 py-1 text-[11px]" value={stage} disabled={busy} onChange={event => setStage(event.target.value)}><option value="all">All indexed evidence</option><option value="1">Artifacts</option><option value="2">File contents</option><option value="0">Filesystem metadata</option></select>
-              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={semantic} disabled={busy} onChange={event => setSemantic(event.target.checked)} />Semantic retrieval</label>
+              <select aria-label="Chat evidence scope" className="max-w-40 rounded-sm border bg-background px-2 py-1 text-[11px]" value={stage} disabled={busy} onChange={event => setStage(event.target.value)}><option value="all">All indexed evidence</option><option value="1">Artifacts</option><option value="2">File contents</option><option value="0">Filesystem metadata</option><option value="3">Images (CLIP)</option></select>
+              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={semantic || stage === "3"} disabled={busy || stage === "3"} onChange={event => setSemantic(event.target.checked)} />Semantic retrieval</label>
               {busy ? <Button type="button" size="icon-sm" variant="outline" className="ml-auto rounded-full" aria-label="Stop response" onClick={() => { if (request.current) { setPhase("Stopping response"); void stopChat(request.current).catch(error => setError(String(error))); } }}><Square className="size-3.5" /></Button> : <Button size="icon-sm" type="submit" className="ml-auto rounded-full" aria-label="Send question" disabled={!database || !qwenReady || !listening || loadingHistory || !question.trim()}><ArrowUp className="size-4" /></Button>}
             </div>
           </form>
@@ -163,7 +164,7 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
       </main>
       {selected && <aside className="flex w-80 min-w-0 shrink-0 flex-col border-l" aria-label="Cited evidence">
         <div className="flex h-9 shrink-0 items-center justify-between border-b px-3 text-xs font-medium">Source {selected.id}<Button size="icon-xs" variant="ghost" aria-label="Close cited evidence" onClick={() => setSelected(null)}><X className="size-3.5" /></Button></div>
-        <div className="min-h-0 flex-1 overflow-auto p-3 text-xs"><p className="mb-2 break-all text-muted-foreground select-text">{selected.source}</p><p className="mb-3 break-all text-[11px] text-muted-foreground">Record: {selected.recordId || selected.group}{selected.rowIndex !== undefined && selected.rowIndex !== null ? ` · Row ${selected.rowIndex + 1}` : ""}<br />Retrieved with: {selected.methods?.join(" + ")}{selected.verified ? " · SQLite provenance verified" : ""}</p><IndexedRecordPreview hit={selected} display={indexedRecordDisplay(selected, timeZone)} /></div>
+        <div className="min-h-0 flex-1 overflow-auto p-3 text-xs"><p className="mb-2 break-all text-muted-foreground select-text">{selected.source}</p><p className="mb-3 break-all text-[11px] text-muted-foreground">Record: {selected.recordId || selected.group}{selected.rowIndex !== undefined && selected.rowIndex !== null ? ` · Row ${selected.rowIndex + 1}` : ""}<br />Retrieved with: {selected.methods?.join(" + ")}{selected.verified ? " · SQLite provenance verified" : ""}</p>{selected.kind === "image" && database && active && <CitedImageSource database={database} source={selected} />}<IndexedRecordPreview hit={selected} display={indexedRecordDisplay(selected, timeZone)} /></div>
       </aside>}
     </div>
     <Dialog open={deleteTarget !== null} onOpenChange={open => { if (!open) setDeleteTarget(null); }}>

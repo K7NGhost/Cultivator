@@ -14,6 +14,7 @@ static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static STATUS: Mutex<Option<Value>> = Mutex::new(None);
 pub(crate) fn initialize(root: PathBuf) {
+    super::images::initialize(root.clone());
     let _ = ROOT.set(root);
 }
 pub(super) fn release() {
@@ -28,6 +29,7 @@ fn saved_status(database: &str) -> Option<PathBuf> {
     )
 }
 pub(super) fn restore(database: Option<&str>) {
+    super::images::restore(database);
     release();
     let restored = database.and_then(|db| {
         let mut value: Value =

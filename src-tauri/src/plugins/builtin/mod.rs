@@ -48,6 +48,7 @@ pub struct BuiltinPluginContext<'a> {
     pub options: JsonValue,
     pub related_manifests: Vec<PythonPluginManifest>,
     pub(crate) python_root: Option<PathBuf>,
+    pub(crate) image_vectors: Option<JsonValue>,
     progress: &'a mut dyn FnMut(BuiltinPluginProgress),
     #[allow(dead_code)]
     cancelled: &'a (dyn Fn() -> bool + Sync),
@@ -75,6 +76,7 @@ impl<'a> BuiltinPluginContext<'a> {
             options,
             related_manifests,
             python_root: None,
+            image_vectors: None,
             progress,
             cancelled,
             effects: BuiltinPluginEffects {
