@@ -2,31 +2,6 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::HashMap;
 
-pub(super) fn plan(question: &str) -> String {
-    let words = regex::Regex::new(r"[\p{L}\p{N}_:@.\-]+").unwrap();
-    let stop = [
-        "which", "what", "where", "when", "were", "was", "are", "is", "the", "this", "that", "to",
-        "a", "an", "of", "in", "on", "and", "for", "find", "show", "me", "did", "does", "how",
-        "about", "with",
-    ];
-    let mut terms: Vec<String> = words
-        .find_iter(question)
-        .map(|m| m.as_str().to_lowercase())
-        .filter(|s| s.len() > 1 && !stop.contains(&s.as_str()))
-        .take(12)
-        .collect();
-    if terms.iter().any(|s| s.starts_with("phone")) {
-        terms.extend(["phone", "handset", "mobile", "bluetooth"].map(str::to_owned));
-    }
-    terms.sort();
-    terms.dedup();
-    terms
-        .iter()
-        .map(|s| format!("\"{}\"", s.replace('"', "")))
-        .collect::<Vec<_>>()
-        .join(" OR ")
-}
-
 pub(super) fn fuse(lists: &[(String, Vec<Value>)]) -> Vec<Value> {
     let mut candidates: HashMap<String, (f64, Value, Vec<String>)> = HashMap::new();
     for (method, rows) in lists {
@@ -47,7 +22,9 @@ pub(super) fn fuse(lists: &[(String, Vec<Value>)]) -> Vec<Value> {
             .then_with(|| a.1["group"].to_string().cmp(&b.1["group"].to_string()))
     });
     rows.into_iter()
-        .take(24)
+        // Keep each bounded search's candidates until query-aware reranking;
+        // truncating here can discard the focused match before it is scored.
+        .take(192)
         .map(|(_, mut row, methods)| {
             row["methods"] = json!(methods);
             row
@@ -108,20 +85,26 @@ async fn verify(pool: &sqlx::SqlitePool, hit: &mut Value) -> Result<bool, String
 pub(super) async fn retrieve(
     database: &str,
     question: &str,
+    history: &[Value],
     stage: Option<u8>,
     semantic: bool,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let mut lists = vec![];
     let mut warnings = vec![];
-    let keyword = plan(question);
-    if !keyword.is_empty() {
+    let plan = super::query::QueryPlan::new(question, history);
+    let searches = plan
+        .focused
+        .iter()
+        .map(|query| ("Focused Tantivy", query))
+        .chain(std::iter::once(("Tantivy", &plan.keywords)));
+    for (method, keyword) in searches.filter(|(_, query)| !query.is_empty()) {
         let request = crate::indexing::search::SearchRequest {
             database: database.into(),
-            query: keyword,
+            query: keyword.clone(),
             stage,
             offset: 0,
-            limit: 24,
+            limit: 64,
         };
         match crate::indexing::search::search_case_index(request).await {
             Ok(page) => {
@@ -130,7 +113,7 @@ pub(super) async fn retrieve(
                     warnings.push("Keyword index is not ready. Index the case in Settings.".into());
                 }
                 lists.push((
-                    "Tantivy".into(),
+                    method.into(),
                     data["hits"].as_array().cloned().unwrap_or_default(),
                 ));
             }
@@ -140,10 +123,10 @@ pub(super) async fn retrieve(
     if semantic {
         let request = crate::indexing::search::SearchRequest {
             database: database.into(),
-            query: question.into(),
+            query: plan.semantic.clone(),
             stage,
             offset: 0,
-            limit: 24,
+            limit: 64,
         };
         match crate::indexing::vectors::search_with_cancel(request, Some(cancelled)).await {
             Ok(data) => lists.push((
@@ -174,7 +157,11 @@ pub(super) async fn retrieve(
     }
     let mut sources = vec![];
     let mut seen = std::collections::HashSet::new();
-    for mut hit in fuse(&lists) {
+    let mut candidates = fuse(&lists);
+    // Preserve reciprocal-rank ordering on ties, while exact application and
+    // question-intent matches outrank generic records about unrelated apps.
+    candidates.sort_by_cached_key(|hit| std::cmp::Reverse(plan.relevance(hit)));
+    for mut hit in candidates {
         match verify(&pool, &mut hit).await {
             Ok(true) => {
                 if !seen.insert(format!("{}:{}", hit["source"], hit["body"])) {
@@ -201,13 +188,15 @@ pub(super) async fn retrieve(
 }
 
 pub(super) fn cited_answer(answer: &str, sources: &[Value]) -> bool {
-    let references = regex::Regex::new(r"\[E([0-9]+)\]").unwrap();
+    let references = regex::Regex::new(r"\[(E[0-9]+(?:\s*[,;]\s*E[0-9]+)*)\]").unwrap();
+    let identifiers = regex::Regex::new(r"E[0-9]+").unwrap();
     let mut found = false;
     for capture in references.captures_iter(answer) {
         found = true;
-        let id = format!("E{}", &capture[1]);
-        if !sources.iter().any(|s| s["id"] == id) {
-            return false;
+        for id in identifiers.find_iter(&capture[1]) {
+            if !sources.iter().any(|s| s["id"] == id.as_str()) {
+                return false;
+            }
         }
     }
     found
@@ -218,7 +207,12 @@ mod tests {
     use super::*;
     #[test]
     fn plans_and_fuses_without_losing_provenance() {
-        assert!(plan("Which phones were connected to this vehicle?").contains("bluetooth"));
+        assert!(super::super::query::QueryPlan::new(
+            "Which phones were connected to this vehicle?",
+            &[]
+        )
+        .keywords
+        .contains("bluetooth"));
         let a = json!({"source":"/a","body":"pairing","group":"1:id:0"});
         let b = json!({"source":"/b","body":"other","group":"2:b"});
         let rows = fuse(&[
@@ -234,6 +228,9 @@ mod tests {
         assert!(cited_answer("A paired phone [E1].", &sources));
         assert!(!cited_answer("A paired phone [E2].", &sources));
         assert!(!cited_answer("An unsupported claim.", &sources));
+        let sources = vec![json!({"id":"E1"}), json!({"id":"E2"})];
+        assert!(cited_answer("Related records [E1, E2].", &sources));
+        assert!(!cited_answer("Related records [E1, E9].", &sources));
     }
     #[tokio::test]
     async fn exact_sqlite_lookup_rejects_stale_sources_and_preserves_row_identity() {
@@ -254,5 +251,47 @@ mod tests {
         hit["group"] = json!("1:stale");
         assert!(!verify(&pool, &mut hit).await.unwrap());
         pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an existing case, index and local replay history"]
+    async fn replay_existing_case_retrieval() {
+        let database = std::env::var("CULTIVATOR_CHAT_REPLAY_CASE").unwrap();
+        let history: Vec<Value> = serde_json::from_slice(
+            &std::fs::read(std::env::var("CULTIVATOR_CHAT_REPLAY_HISTORY").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let question = std::env::var("CULTIVATOR_CHAT_REPLAY_QUESTION").unwrap();
+        let plan = super::super::query::QueryPlan::new(&question, &history);
+        let (sources, warnings) = retrieve(
+            &database,
+            &question,
+            &history,
+            None,
+            false,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        assert!(!sources.is_empty(), "No sources: {warnings:?}");
+        if let Ok(expected) = std::env::var("CULTIVATOR_CHAT_REPLAY_EXPECT") {
+            assert!(
+                sources.iter().any(|source| source["body"]
+                    .as_str()
+                    .is_some_and(|body| body.contains(&expected))),
+                "Expected record was not selected: {warnings:?}"
+            );
+        }
+        if let Ok(output) = std::env::var("CULTIVATOR_CHAT_REPLAY_OUTPUT") {
+            std::fs::write(
+                output,
+                serde_json::to_vec_pretty(&json!({
+                    "question":question,"history":history,"semantic":plan.semantic,
+                    "focused":plan.focused,"sources":sources,"warnings":warnings
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
     }
 }

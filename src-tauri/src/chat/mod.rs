@@ -1,4 +1,5 @@
 mod generation;
+mod query;
 mod retrieval;
 pub(crate) mod store;
 use serde::Deserialize;
@@ -129,16 +130,10 @@ pub async fn ask_case_chat(
     )
     .await?;
     emit(json!({"phase":"Searching case evidence","conversationId":conversation}));
-    let mut retrieval_question = request.question.clone();
-    if request.question.split_whitespace().count() < 7 {
-        if let Some(last) = history.iter().rev().find(|m| m["role"] == "user") {
-            retrieval_question.push(' ');
-            retrieval_question.extend(last["body"].as_str().unwrap_or_default().chars().take(200));
-        }
-    }
     let (mut sources, mut warnings) = retrieval::retrieve(
         &request.database,
-        &retrieval_question,
+        &request.question,
+        &history,
         request.stage,
         request.semantic,
         cancelled.clone(),
