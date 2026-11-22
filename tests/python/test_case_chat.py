@@ -18,6 +18,29 @@ class TokenBudget:
 
 
 class ChatPrompt(unittest.TestCase):
+    def test_answers_use_markdown_and_keep_citations_outside_code_and_links(self):
+        self.assertIn("Write concise Markdown", chat.SYSTEM)
+        self.assertIn("plain bracketed tokens outside code blocks and Markdown links", chat.SYSTEM)
+
+    def test_thinking_flag_selects_the_matching_qwen_prompt_prefix(self):
+        source = {"id": "E1", "source": "/fixture.db", "body": "Evidence"}
+        fast = chat.prompt("Question", [], [source])
+        thinking = chat.prompt("Question", [], [source], thinking=True)
+        self.assertIn("/no_think", fast)
+        self.assertTrue(fast.endswith("<think>\n\n</think>\n\n"))
+        self.assertNotIn("/no_think", thinking)
+        self.assertTrue(thinking.endswith("<|im_start|>assistant\n<think>\n"))
+        self.assertIn("\n/think<|im_end|>", thinking)
+
+    def test_thinking_reserves_context_for_both_reasoning_and_final_answer(self):
+        request = {"question": "Which phone?", "thinking": True, "sources": [{"id": f"E{i}", "source": "/fixture.db", "body": "evidence" * 150} for i in range(1, 9)]}
+        text, sources = chat.prepare(TokenBudget(), request)
+        tokens = len(TokenBudget().tokenize(text.encode()))
+        self.assertLessEqual(tokens, 4800)
+        self.assertLess(tokens + chat.THINKING_TOKENS + chat.ANSWER_TOKENS, chat.CONTEXT_TOKENS)
+        self.assertGreater(len(sources), 0)
+        self.assertLess(len(sources), 8)
+
     def test_image_candidates_are_typed_and_never_presented_as_visual_observations(self):
         source = {"id": "E1", "kind": "image", "source": "/photos.zip!/photo.jpg", "body": 'Image retrieval candidate\n{"matchingBasis":"CLIP similarity","name":"photo.jpg"}'}
         text = chat.prompt("Show relevant images", [], [source])
@@ -59,6 +82,37 @@ class ChatPrompt(unittest.TestCase):
     def test_a_single_oversized_source_fails_without_silent_truncation(self):
         with self.assertRaisesRegex(ValueError, "context budget"):
             chat.prepare(TokenBudget(), {"question": "phone", "sources": [{"id": "E1", "source": "/a", "body": "x" * 10_000}]})
+
+
+class ChatGeneration(unittest.TestCase):
+    def test_thinking_is_private_and_budget_exhaustion_still_gets_an_answer(self):
+        for finish in ("stop", "length"):
+            with self.subTest(finish=finish):
+                model = mock.Mock()
+                model.create_completion.side_effect = [
+                    iter([{"choices": [{"text": "private scratch work", "finish_reason": None}]}, {"choices": [{"text": "", "finish_reason": finish}]}]),
+                    iter([{"choices": [{"text": "Test Handset [E1]."}]}]),
+                ]
+                events = []
+                chat.generate_answer(model, "<think>\n", True, events.append)
+                self.assertEqual([event["delta"] for event in events if "delta" in event], ["Test Handset [E1]."])
+                self.assertEqual(events[0], {"phase": "Thinking with Qwen3-8B"})
+                first, second = [call.kwargs for call in model.create_completion.call_args_list]
+                self.assertEqual(first["max_tokens"], chat.THINKING_TOKENS)
+                self.assertIn("</think>", first["stop"])
+                self.assertTrue(second["prompt"].endswith("</think>\n\n"))
+                self.assertEqual(second["max_tokens"], chat.ANSWER_TOKENS)
+                self.assertEqual("Give the final" in second["prompt"], finish == "length")
+                self.assertNotIn("private scratch work", json.dumps(events))
+
+    def test_fast_mode_generates_once_with_the_existing_sampling_settings(self):
+        model = mock.Mock()
+        model.create_completion.return_value = iter([{"choices": [{"text": "Answer [E1]."}]}])
+        events = []
+        chat.generate_answer(model, "prompt", False, events.append)
+        self.assertEqual(model.create_completion.call_count, 1)
+        self.assertEqual(model.create_completion.call_args.kwargs["temperature"], 0.2)
+        self.assertEqual(events, [{"phase": "Writing response"}, {"delta": "Answer [E1]."}])
 
 
 class ChatGpuRuntime(unittest.TestCase):

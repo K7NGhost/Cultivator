@@ -27,6 +27,7 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
   const [question, setQuestion] = useState("");
   const [stage, setStage] = useState("all");
   const [semantic, setSemantic] = useState(true);
+  const [thinking, setThinking] = useState(false);
   const [sidebar, setSidebar] = useState(true);
   const [qwenReady, setQwenReady] = useState(false);
   const [bgeReady, setBgeReady] = useState(false);
@@ -99,7 +100,7 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
     setBusy(true); setError(""); setQuestion(""); setSelected(null); setPhase("Searching case evidence");
     setMessages(previous => [...previous, { id: `${id}-user`, role: "user", body, sources: [], warnings: [] }, { id, role: "assistant", body: "", sources: [], warnings: [] }]);
     try {
-      const result = await invoke<ChatReply>("ask_case_chat", { request: { database, requestId: id, conversationId: conversation, question: body, stage: stage === "all" ? null : Number(stage), semantic } });
+      const result = await invoke<ChatReply>("ask_case_chat", { request: { database, requestId: id, conversationId: conversation, question: body, stage: stage === "all" ? null : Number(stage), semantic, thinking } });
       if (!alive.current || request.current !== id) return;
       if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null; }
       setConversation(result.conversationId); setMessages(previous => previous.map(message => message.id === id ? result.message : message));
@@ -156,6 +157,7 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
             <div className="flex flex-wrap items-center gap-3">
               <select aria-label="Chat evidence scope" className="max-w-40 rounded-sm border bg-background px-2 py-1 text-[11px]" value={stage} disabled={busy} onChange={event => setStage(event.target.value)}><option value="all">All indexed evidence</option><option value="1">Artifacts</option><option value="2">File contents</option><option value="0">Filesystem metadata</option><option value="3">Images (CLIP)</option></select>
               <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={semantic || stage === "3"} disabled={busy || stage === "3"} onChange={event => setSemantic(event.target.checked)} />Semantic retrieval</label>
+              <label title="Spend more time reasoning before answering. Uses a bounded thinking budget and may include fewer evidence excerpts." className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={thinking} disabled={busy} onChange={event => setThinking(event.target.checked)} />Thinking mode</label>
               {busy ? <Button type="button" size="icon-sm" variant="outline" className="ml-auto rounded-full" aria-label="Stop response" onClick={() => { if (request.current) { setPhase("Stopping response"); void stopChat(request.current).catch(error => setError(String(error))); } }}><Square className="size-3.5" /></Button> : <Button size="icon-sm" type="submit" className="ml-auto rounded-full" aria-label="Send question" disabled={!database || !qwenReady || !listening || loadingHistory || !question.trim()}><ArrowUp className="size-4" /></Button>}
             </div>
           </form>

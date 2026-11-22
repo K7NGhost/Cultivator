@@ -40,9 +40,9 @@ export function IndexingPreferences() {
     }}>
       <label className="grid grid-cols-[13rem_minmax(0,1fr)] items-center gap-2">Indexing behavior
         <select className="h-8 min-w-0 rounded-sm border bg-background px-2" value={options.mode} onChange={event => setOptions({ ...options, mode: event.target.value as IndexingMode })}>
-          <option value="adaptive">Adaptive â€” Reduce activity during investigations</option>
-          <option value="background">Background â€” Continuous indexing</option>
-          <option value="manual">Manual â€” Index only when requested</option>
+          <option value="adaptive">Adaptive — Reduce activity during investigations</option>
+          <option value="background">Background — Continuous indexing</option>
+          <option value="manual">Manual — Index only when requested</option>
         </select>
       </label>
       <label className="grid grid-cols-[13rem_8rem] items-center gap-2">Check for additions (seconds)

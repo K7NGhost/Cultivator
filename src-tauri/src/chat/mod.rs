@@ -62,6 +62,8 @@ pub struct ChatRequest {
     pub question: String,
     pub stage: Option<u8>,
     pub semantic: bool,
+    #[serde(default)]
+    pub thinking: bool,
 }
 
 #[tauri::command]
@@ -159,7 +161,7 @@ pub async fn ask_case_chat(
     } else {
         emit(json!({"phase":"Preparing Qwen3-8B","sources":sources}));
         let question = request.question.clone();
-        let payload = json!({"question":question,"history":history.iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),"sources":sources});
+        let payload = json!({"question":question,"history":history.iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),"sources":sources,"thinking":request.thinking});
         let handle = app_handle.clone();
         let id = request.request_id.clone();
         let database = request.database.clone();
@@ -219,4 +221,27 @@ pub async fn ask_case_chat(
     .await?;
     pool.close().await;
     Ok(json!({"conversationId":conversation,"message":message}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thinking_is_optional_and_requires_a_boolean() {
+        let mut payload = json!({"database":"case.sqlite","requestId":"request","question":"Which phone?","semantic":true});
+        assert!(
+            !serde_json::from_value::<ChatRequest>(payload.clone())
+                .unwrap()
+                .thinking
+        );
+        payload["thinking"] = json!(true);
+        assert!(
+            serde_json::from_value::<ChatRequest>(payload.clone())
+                .unwrap()
+                .thinking
+        );
+        payload["thinking"] = json!("true");
+        assert!(serde_json::from_value::<ChatRequest>(payload).is_err());
+    }
 }

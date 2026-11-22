@@ -1,0 +1,46 @@
+.chat-markdown :where(p, ul, ol, blockquote, pre, .chat-markdown-table) {
+  margin-block: 0 0.85rem;
+}
+.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown :where(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.1rem 0.5rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown h1 { font-size: 1.25rem; }
+.chat-markdown h2 { font-size: 1.125rem; }
+.chat-markdown :where(h3, h4, h5, h6) { font-size: 1rem; }
+.chat-markdown strong { font-weight: 600; }
+.chat-markdown ul { list-style: disc; padding-inline-start: 1.5rem; }
+.chat-markdown ol { list-style: decimal; padding-inline-start: 1.5rem; }
+.chat-markdown li { margin-block: 0.2rem; }
+.chat-markdown li > :where(ul, ol) { margin-block: 0.25rem; }
+.chat-markdown li > p { margin-block: 0.25rem; }
+.chat-markdown blockquote {
+  border-inline-start: 3px solid var(--border);
+  padding-inline-start: 0.85rem;
+  color: var(--muted-foreground);
+}
+.chat-markdown a { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
+.chat-markdown code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.85em; }
+.chat-markdown :not(pre) > code { border-radius: 3px; background: var(--muted); padding: 0.1rem 0.3rem; }
+.chat-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--muted);
+  padding: 0.75rem;
+  line-height: 1.6;
+  white-space: pre;
+}
+.chat-markdown pre code { font-size: 0.75rem; overflow-wrap: normal; word-break: normal; }
+.chat-markdown-table { max-width: 100%; overflow-x: auto; }
+.chat-markdown table { width: 100%; border-collapse: collapse; font-size: 0.8rem; line-height: 1.6; }
+.chat-markdown :where(th, td) { border: 1px solid var(--border); padding: 0.4rem 0.65rem; vertical-align: top; }
+.chat-markdown th { background: var(--muted); font-weight: 600; text-align: start; }
+.chat-markdown hr { margin-block: 1rem; border: 0; border-top: 1px solid var(--border); }
+.chat-markdown :where(.contains-task-list, .task-list-item) { list-style: none; }
+.chat-markdown input[type="checkbox"] { margin-inline-end: 0.4rem; }
+.chat-markdown .footnotes { margin-top: 1rem; font-size: 0.75rem; color: var(--muted-foreground); }

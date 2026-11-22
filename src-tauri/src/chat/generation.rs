@@ -170,6 +170,37 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires downloaded Qwen and CULTIVATOR_CHAT_PYTHON_ROOT"]
+    fn thinking_can_be_cancelled_and_the_next_fast_response_starts_cleanly() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = PathBuf::from(std::env::var("CULTIVATOR_CHAT_PYTHON_ROOT").unwrap());
+        let cancelled = AtomicBool::new(false);
+        let mut payload = serde_json::json!({"question":"State only the recorded handset name and cite [E1].","history":[],"thinking":true,"sources":[{"id":"E1","source":"/fixture/bluetooth.db","body":"Bluetooth pairing. Handset name: Test Handset."}]});
+        let mut deltas = 0;
+        let result = generate(
+            &root,
+            payload.clone(),
+            &|| cancelled.load(Ordering::Relaxed),
+            |event| {
+                if event["phase"] == "Thinking with Qwen3-8B" {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+                deltas += usize::from(event["delta"].is_string());
+            },
+        );
+        assert!(result.unwrap_err().contains("stopped"));
+        assert_eq!(deltas, 0);
+        payload["thinking"] = serde_json::json!(false);
+        let answer = generate(&root, payload, &|| false, |_| {}).unwrap();
+        assert!(
+            answer.contains("Test Handset") && answer.contains("[E1]"),
+            "{answer}"
+        );
+        assert!(!answer.contains("<think>"));
+        release();
+    }
+
+    #[test]
     fn cuda_runtime_cannot_reuse_the_cpu_environment() {
         let (gpu_environment, gpu_requirement) = runtime_spec(true);
         let (cpu_environment, cpu_requirement) = runtime_spec(false);

@@ -4,6 +4,8 @@ Open **Chat** from the workspace sidebar. The conversation view includes saved c
 
 ## Setup
 
+Assistant answers render Markdown using `react-markdown` and `remark-gfm`: headings, emphasis, lists, quotes, tables, task lists, and code blocks. Tables and code blocks scroll horizontally when needed. Known evidence tokens such as `[E1]` and `[E1, E2]` remain clickable inside formatted text; unknown references and tokens inside code stay literal. Raw HTML is displayed as text, Markdown images are represented by their alt text, and image evidence remains accessible through verified citation previews. Rendering is memoized so previous answers are not parsed again for every streamed token.
+
 1. Download **Qwen3-8B (Q4_K_M)** in Settings → Models. The official GGUF is approximately 5.03 GB, pinned to revision `7c41481f57cb95916b40956ab2f0b139b296d974` and checked with SHA-256 by the existing model manager. Interrupted downloads can be resumed. Chat never downloads model weights automatically.
 2. Index the active case. For semantic retrieval, also download BGE Large and enable Semantic indexing in Settings. Chat can fall back to keyword retrieval with an explicit notice when semantic retrieval is unavailable.
 3. Ask a case-specific question. Click a citation or source card to inspect its original record identity, path, retrieval methods and readable excerpt.
@@ -13,6 +15,8 @@ First generation provisions a dedicated uv/Python 3.12 environment. Windows x64 
 CUDA generation requests all model layers, enables GPU KV operations and flash attention, and verifies the backend's actual offloaded-layer report before accepting the worker as ready. Missing, partial or unconfirmed GPU offloading produces an explicit error rather than silently falling back to CPU. The worker keeps Windows DLL-directory handles alive and loads llama/GGML from the same packaged directory so they share one backend registry. Chat reports the detected device when generation starts. The context remains 8192 tokens, with prompt batches of 256, physical batches of 128 and four CPU support threads. Provisioning dependencies needs connectivity; inference runs locally without a model service or evidence uploads. Model weights remain manually downloaded and are reused. The model process is reused between turns and released when the active case changes.
 
 ## Retrieval architecture
+
+The composer includes **Thinking mode**, off by default. Enable it for the next question to let the same downloaded Qwen3-8B model reason before answering. Chat shows a Thinking status and streams only the final answer; reasoning text is not displayed or saved in conversation history. Stop works during either phase. The worker reserves up to 2,048 thinking tokens and 1,024 answer tokens within its existing 8,192-token GPU context. Thinking mode therefore uses a smaller evidence/history prompt budget, and may retain fewer excerpts. If the thinking budget is exhausted, it closes that phase and requests the final answer. Fast mode retains its existing prompt budget and sampling settings. Modes can switch between questions without reloading weights. The bounded two-stage generation follows [Qwen's thinking-budget guidance](https://qwen.readthedocs.io/en/latest/getting_started/quickstart.html#thinking-budget).
 
 ```mermaid
 flowchart TD
