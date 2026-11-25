@@ -22,7 +22,7 @@ use std::{
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 mod artifact_view;
 mod chat;
@@ -32,6 +32,7 @@ mod file_view_scan;
 mod indexing;
 mod jobs;
 mod mapping;
+mod mcp;
 mod plugins;
 pub mod preview;
 mod reports;
@@ -2546,6 +2547,10 @@ pub fn run() {
         .manage(jobs::JobManager::new())
         .setup(|app| {
             let handle = app.handle().clone();
+            let mcp_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                mcp_handle.state::<mcp::Service>().initialize(&mcp_handle).await;
+            });
             indexing::vectors::initialize(plugins::python_runtime_directory(&handle)?);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = plugins::initialize_job_manager(&handle).await {
@@ -2558,7 +2563,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(SearchRegistry::default())
+        .manage(mcp::Service::default())
         .invoke_handler(tauri::generate_handler![
+            mcp::mcp_status,
+            mcp::mcp_start,
+            mcp::mcp_stop,
+            mcp::mcp_save_settings,
+            mcp::mcp_rotate_token,
             indexing::configure_case_indexer,
             indexing::case_indexer_status,
             indexing::request_case_index,

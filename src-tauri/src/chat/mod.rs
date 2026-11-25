@@ -1,7 +1,7 @@
 mod generation;
 pub(crate) mod images;
 mod query;
-mod retrieval;
+pub(crate) mod retrieval;
 pub(crate) mod store;
 use serde::Deserialize;
 use serde_json::{json, Value};

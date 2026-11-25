@@ -23,6 +23,9 @@ default = ["python-plugins"]
 python-plugins = []
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
 cultivator-drone-dat = { path = "crates/drone-dat" }
 csv = "1.3"
 uuid = { version = "1", features = ["v4"] }
@@ -66,6 +69,7 @@ libloading = "0.7.4"
 windows = { version = "0.61.3", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_JobObjects", "Win32_Security"] }
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 cultivator-drone-dat = { path = "crates/drone-dat", features = ["test-fixtures"] }
 tempfile = "3"
 

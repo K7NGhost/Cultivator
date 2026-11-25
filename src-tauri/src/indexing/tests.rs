@@ -163,6 +163,7 @@ fn an_empty_case_without_plugin_tables_completes() {
 
 #[test]
 fn manual_waits_for_request_and_background_discovers_new_files() {
+    let _case_lock = CASE_TEST_LOCK.lock().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let (dir, database) = fixture(&runtime);
     let options = Options {

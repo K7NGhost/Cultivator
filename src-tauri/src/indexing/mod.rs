@@ -12,6 +12,8 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod text;
+#[cfg(test)]
+pub(crate) static CASE_TEST_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) mod vectors;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
@@ -314,6 +316,11 @@ fn configure(
 #[tauri::command]
 pub fn case_indexer_status() -> Status {
     service().lock().unwrap().status.clone()
+}
+/// A scope token changes when a case is closed, reopened, or its index settings change.
+pub(crate) fn active_case_snapshot() -> Result<(Option<String>, u64), String> {
+    let control = service().lock().map_err(|e| e.to_string())?;
+    Ok((control.status.database.clone(), control.epoch))
 }
 #[tauri::command]
 pub fn request_case_index() -> Result<(), String> {

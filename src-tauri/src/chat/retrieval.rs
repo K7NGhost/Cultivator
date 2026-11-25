@@ -85,7 +85,7 @@ async fn verify(pool: &sqlx::SqlitePool, hit: &mut Value) -> Result<bool, String
     Ok(false)
 }
 
-pub(super) async fn retrieve(
+pub(crate) async fn retrieve(
     database: &str,
     question: &str,
     history: &[Value],
