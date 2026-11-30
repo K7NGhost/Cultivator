@@ -92,30 +92,61 @@ def generate_answer(model, text, thinking, emit):
             emit({"delta": delta})
 
 
+def load_windows_backend(cuda):
+    packages = Path(sysconfig.get_paths()["purelib"]).resolve()
+    # The CUDA wheel includes both bin and lib copies. Use one directory
+    # consistently so llama and ggml share a single backend registry.
+    backend_directory = packages / "llama_cpp/bin"
+    if not (backend_directory / "llama.dll").is_file():
+        backend_directory = packages / "llama_cpp/lib"
+    library = backend_directory / "llama.dll"
+    if not library.is_file():
+        raise RuntimeError(f"The chat runtime installation is incomplete: {library} is missing. "
+                           "Reinstall the chat Python runtime; the GGUF model does not need to be downloaded again.")
+    os.environ["LLAMA_CPP_LIB_PATH"] = str(backend_directory)
+    for directory in (backend_directory, packages / "nvidia/cublas/bin", packages / "nvidia/cuda_runtime/bin"):
+        if directory.is_dir():
+            # Keep these handles alive: dropping one immediately removes the
+            # directory from Windows' dependent-DLL search path.
+            _DLL_DIRECTORIES.append(os.add_dll_directory(str(directory)))
+    # Some dynamic-backend wheels keep OpenMP in lib even when the
+    # selected llama/ggml binaries live in bin. Load that leaf dependency
+    # explicitly without mixing two sets of ggml backend libraries.
+    openmp = packages / "llama_cpp/lib/libomp140.x86_64.dll"
+    libraries = [openmp] if openmp.is_file() else []
+    libraries.append(library)
+    cuda_library = backend_directory / "ggml-cuda.dll"
+    if cuda and cuda_library.is_file():
+        libraries.append(cuda_library)
+    for library in libraries:
+        # The wheel's loader overrides ctypes' Windows search flags. Load
+        # with DLL_LOAD_DIR | DEFAULT_DIRS so registered NVIDIA DLL folders
+        # resolve without a system CUDA install or a global PATH change.
+        try:
+            _DLL_LIBRARIES.append(ctypes.CDLL(str(library), winmode=0x1100))
+        except OSError as error:
+            missing = []
+            dependencies = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+            if not cuda:
+                dependencies.append("vcomp140.dll")
+            for name in dependencies:
+                try:
+                    _DLL_LIBRARIES.append(ctypes.CDLL(name, winmode=0x1000))
+                except OSError:
+                    missing.append(name)
+            if missing:
+                detail = (f"Microsoft runtime DLLs could not be loaded: {', '.join(missing)}. "
+                          "Install or repair the Microsoft Visual C++ v14 Redistributable (x64), then restart Cultivator.")
+            else:
+                detail = "A dependent runtime DLL is missing or incompatible. Repair the chat Python runtime and its CUDA dependencies if using an NVIDIA GPU."
+            raise RuntimeError(f"Could not load chat runtime library {library}. {detail} Windows error: {error}") from error
+    return backend_directory
+
+
 def load_model(path):
     cuda = os.environ.get("CULTIVATOR_REQUIRE_CUDA") == "1"
     if sys.platform == "win32":
-        packages = Path(sysconfig.get_paths()["purelib"])
-        # The CUDA wheel includes both bin and lib copies. Use one directory
-        # consistently so llama and ggml share a single backend registry.
-        backend_directory = packages / "llama_cpp/bin"
-        if not (backend_directory / "llama.dll").is_file():
-            backend_directory = packages / "llama_cpp/lib"
-        os.environ["LLAMA_CPP_LIB_PATH"] = str(backend_directory)
-        for directory in (backend_directory, packages / "nvidia/cublas/bin", packages / "nvidia/cuda_runtime/bin"):
-            if directory.is_dir():
-                # Keep these handles alive: dropping one immediately removes the
-                # directory from Windows' dependent-DLL search path.
-                _DLL_DIRECTORIES.append(os.add_dll_directory(str(directory)))
-        library = backend_directory / "llama.dll"
-        if library.is_file():
-            # The wheel's loader overrides ctypes' Windows search flags. Load
-            # with DLL_LOAD_DIR | DEFAULT_DIRS so registered NVIDIA DLL folders
-            # resolve without a system CUDA install or a global PATH change.
-            _DLL_LIBRARIES.append(ctypes.CDLL(str(library), winmode=0x1100))
-        cuda_library = backend_directory / "ggml-cuda.dll"
-        if cuda and cuda_library.is_file():
-            _DLL_LIBRARIES.append(ctypes.CDLL(str(cuda_library), winmode=0x1100))
+        backend_directory = load_windows_backend(cuda)
     import llama_cpp
     global _LOG_CALLBACK
     device = {"device": "cuda" if cuda else "cpu", "deviceName": "CUDA" if cuda else "CPU",

@@ -56,6 +56,10 @@ impl Pass<'_> {
             self.publish();
         }
     }
+    fn skip(&mut self, path: &Path, error: impl std::fmt::Display) {
+        eprintln!("Case indexing skipped {}: {error}", path.display());
+        self.tick(true);
+    }
     fn publish(&self) {
         let report = if let Some(baseline) = &self.baseline {
             baseline.checking(self.count.processed)
@@ -164,9 +168,16 @@ async fn scan_async(
         if covered.iter().any(|parent| source.starts_with(parent)) {
             continue;
         }
-        covered.push(source.clone());
         let path = source.as_path();
-        if let Some(files) = crate::evidence::indexed_entry_iter(path)? {
+        let files = match crate::evidence::indexed_entry_iter(path) {
+            Ok(files) => files,
+            Err(error) => {
+                pass.skip(path, error);
+                continue;
+            }
+        };
+        if let Some(files) = files {
+            covered.push(source.clone());
             for file in files {
                 pass.check()?;
                 if file.metadata.kind != inodex::filesystem::FileKind::File {
@@ -181,7 +192,14 @@ async fn scan_async(
         } else {
             let index_path = root.clone();
             let db_path = database.clone();
-            let local = path.canonicalize().map_err(|e| e.to_string())?;
+            let local = match path.canonicalize() {
+                Ok(local) => local,
+                Err(error) => {
+                    pass.skip(path, error);
+                    continue;
+                }
+            };
+            covered.push(source.clone());
             let walk = ignore::WalkBuilder::new(local)
                 .hidden(false)
                 .ignore(false)
@@ -201,11 +219,23 @@ async fn scan_async(
                 .build();
             for entry in walk {
                 pass.check()?;
-                let entry = entry.map_err(|e| e.to_string())?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        pass.skip(path, error);
+                        continue;
+                    }
+                };
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
                     continue;
                 }
-                let m = entry.metadata().map_err(|e| e.to_string())?;
+                let m = match entry.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        pass.skip(entry.path(), error);
+                        continue;
+                    }
+                };
                 let data=serde_json::json!({"size":m.len(),"modified":m.modified().ok().and_then(|v|v.duration_since(std::time::UNIX_EPOCH).ok()).map(|v|v.as_nanos().to_string()),"created":m.created().ok().and_then(|v|v.duration_since(std::time::UNIX_EPOCH).ok()).map(|v|v.as_nanos().to_string()),"readonly":m.permissions().readonly()}).to_string();
                 metadata(&mut store, entry.path(), m.len(), &data).await?;
                 pass.tick(false);
@@ -213,7 +243,14 @@ async fn scan_async(
         }
     }
     pass.check()?;
-    store.sweep(0, || pass.check()).await?;
+    if pass.count.skipped == 0 {
+        store.sweep(0, || pass.check()).await?;
+    } else {
+        // An inaccessible subtree is not evidence of deletion. Keep saved
+        // metadata (and its content candidates) until a complete walk can
+        // reconcile removals; still commit everything discovered this pass.
+        store.flush().await?;
+    }
     pass.finish();
 
     pass.stage = 1;
@@ -327,7 +364,7 @@ async fn scan_async(
                 } else {
                     match text::read(Path::new(&path), limit as usize) {
                         Ok(text) => text,
-                        Err(_) => {
+                        Err(error) => {
                             // Do not checkpoint read errors with the normal fingerprint:
                             // retry next pass, while allowing other files to proceed.
                             store
@@ -341,7 +378,7 @@ async fn scan_async(
                                     None,
                                 )
                                 .await?;
-                            pass.tick(true);
+                            pass.skip(Path::new(&path), error);
                             after = path;
                             continue;
                         }

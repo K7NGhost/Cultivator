@@ -115,6 +115,63 @@ class ChatGeneration(unittest.TestCase):
         self.assertEqual(events, [{"phase": "Writing response"}, {"delta": "Answer [E1]."}])
 
 
+@unittest.skipUnless(os.name == "nt", "Windows DLL loading")
+class WindowsChatRuntime(unittest.TestCase):
+    def test_reports_missing_llama_dll_before_importing_backend(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(chat.sysconfig, "get_paths", return_value={"purelib": temporary}), \
+             self.assertRaisesRegex(RuntimeError, "installation is incomplete.*llama.dll"):
+            chat.load_windows_backend(False)
+
+    def test_missing_microsoft_dependency_has_an_actionable_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary) / "llama_cpp/lib/llama.dll"
+            library.parent.mkdir(parents=True)
+            library.touch()
+            original = FileNotFoundError("Could not find module or one of its dependencies")
+            def load(name, **kwargs):
+                if str(name) in (str(library), "vcomp140.dll"):
+                    raise original
+                return mock.Mock()
+            with mock.patch.object(chat.sysconfig, "get_paths", return_value={"purelib": temporary}), \
+                 mock.patch.object(chat.os, "add_dll_directory"), \
+                 mock.patch.object(chat.ctypes, "CDLL", side_effect=load), \
+                 self.assertRaisesRegex(RuntimeError, "vcomp140.dll.*Visual C.*x64") as caught:
+                chat.load_windows_backend(False)
+            self.assertIs(caught.exception.__cause__, original)
+
+    def test_other_dependency_failures_are_not_misreported_as_missing_microsoft_runtime(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary) / "llama_cpp/lib/llama.dll"
+            library.parent.mkdir(parents=True)
+            library.touch()
+            def load(name, **kwargs):
+                if str(name) == str(library):
+                    raise OSError("dependency unavailable")
+                return mock.Mock()
+            with mock.patch.object(chat.sysconfig, "get_paths", return_value={"purelib": temporary}), \
+                 mock.patch.object(chat.os, "add_dll_directory"), \
+                 mock.patch.object(chat.ctypes, "CDLL", side_effect=load), \
+                 self.assertRaisesRegex(RuntimeError, "dependent runtime DLL is missing") as caught:
+                chat.load_windows_backend(False)
+            self.assertNotIn("Redistributable", str(caught.exception))
+
+    def test_split_wheel_preloads_packaged_openmp_before_llama(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            packages = Path(temporary)
+            library = packages / "llama_cpp/bin/llama.dll"
+            openmp = packages / "llama_cpp/lib/libomp140.x86_64.dll"
+            for path in (library, openmp):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with mock.patch.object(chat.sysconfig, "get_paths", return_value={"purelib": temporary}), \
+                 mock.patch.object(chat.os, "add_dll_directory"), \
+                 mock.patch.object(chat.ctypes, "CDLL") as load:
+                self.assertEqual(chat.load_windows_backend(True), library.parent)
+            self.assertEqual([call.args[0] for call in load.call_args_list], [str(openmp), str(library)])
+            self.assertTrue(all(call.kwargs["winmode"] == 0x1100 for call in load.call_args_list))
+
+
 class ChatGpuRuntime(unittest.TestCase):
     def backend(self, layers=b"offloaded 33/33 layers to GPU", supported=True):
         backend = SimpleNamespace(llama_supports_gpu_offload=lambda: supported,

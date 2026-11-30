@@ -118,6 +118,73 @@ fn reconciles_all_stages_incrementally_and_removes_stale_documents() {
 }
 
 #[test]
+fn unavailable_source_does_not_stop_other_sources_or_remove_saved_entries() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (dir, database) = fixture(&runtime);
+    let c = control(Mode::Background);
+    let options = Options {
+        max_file_mib: 1,
+        ..Options::default()
+    };
+    engine::scan(&runtime, &c, 0, &database, &options, true).unwrap();
+    let original = dir.path().join("files");
+    let unavailable = dir.path().join("temporarily-offline");
+    std::fs::rename(&original, &unavailable).unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("readable.txt"), "continuationtoken").unwrap();
+    runtime.block_on(async {
+        let pool = crate::plugins::open_case_database(&database).await.unwrap();
+        sqlx::query("INSERT INTO data_source_paths VALUES (?)")
+            .bind(other.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    });
+    engine::scan(&runtime, &c, 0, &database, &options, true).unwrap();
+    let stages = c.lock().unwrap().status.stages.clone();
+    assert!(stages.iter().all(|s| s.state == "Complete"));
+    assert_eq!(stages[0].skipped, 1);
+    assert_eq!(stages[2].skipped, 2);
+    assert_eq!(hits(&database, "stage:0"), 4);
+    assert_eq!(hits(&database, "stage:2 AND continuationtoken"), 1);
+    assert_eq!(hits(&database, "stage:1 AND artifacttoken"), 130);
+    // A later complete scan retries the source and reconciles actual deletions.
+    std::fs::rename(&unavailable, &original).unwrap();
+    std::fs::remove_file(original.join("binary.bin")).unwrap();
+    engine::scan(&runtime, &c, 0, &database, &options, true).unwrap();
+    assert_eq!(c.lock().unwrap().status.stages[0].skipped, 0);
+    assert_eq!(hits(&database, "stage:0"), 3);
+    assert_eq!(hits(&database, "stage:2 AND retrievaltoken"), 1);
+    assert_eq!(hits(&database, "stage:2 AND continuationtoken"), 1);
+}
+
+#[test]
+fn unreadable_evidence_manifest_does_not_stop_indexing_other_sources() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (dir, database) = fixture(&runtime);
+    let broken = dir.path().join("evidence/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("source.json"), b"invalid JSON").unwrap();
+    std::fs::write(broken.join("manifest.ndjson"), b"").unwrap();
+    runtime.block_on(async {
+        let pool = crate::plugins::open_case_database(&database).await.unwrap();
+        sqlx::query("INSERT INTO data_source_paths VALUES (?)")
+            .bind(broken.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    });
+    let c = control(Mode::Background);
+    engine::scan(&runtime, &c, 0, &database, &Options::default(), true).unwrap();
+    assert_eq!(c.lock().unwrap().status.stages[0].skipped, 1);
+    assert_eq!(hits(&database, "stage:2 AND retrievaltoken"), 1);
+    assert_eq!(hits(&database, "stage:1 AND artifacttoken"), 130);
+}
+
+#[test]
 fn cancellation_keeps_committed_index_and_adaptive_yields_until_interrupted() {
     let c = control(Mode::Adaptive);
     c.lock().unwrap().active_until = Instant::now() + Duration::from_secs(10);

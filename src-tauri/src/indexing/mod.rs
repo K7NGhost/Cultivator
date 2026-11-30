@@ -163,7 +163,14 @@ fn run(control: Arc<Mutex<Control>>) {
                 c.last = Some(Instant::now());
                 c.status.message = match result {
                     Ok(()) => match persistence::save(&database, &options, &c.status.stages) {
-                        Ok(completed) => format!("Last successful scan: {completed}."),
+                        Ok(completed) => {
+                            let skipped = c.status.stages[0].skipped;
+                            if skipped > 0 {
+                                format!("Scan finished: {completed}. Skipped {skipped} filesystem entries that could not be read; they will be retried next scan. Saved entries were retained.")
+                            } else {
+                                format!("Last successful scan: {completed}.")
+                            }
+                        }
                         Err(error) => {
                             format!("Index updated, but progress could not be saved: {error}")
                         }
