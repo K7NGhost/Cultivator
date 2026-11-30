@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { useNavigate } from "react-router-dom";
 import {
   FixedSizeGrid,
   type GridChildComponentProps,
@@ -949,6 +950,7 @@ function MediaTilePreview({
   tile: MediaItem;
 }) {
   const classification = mediaType === "image" ? vicClassification(tile.vicCategory, customCategories) : undefined;
+  const navigate = useNavigate();
   const csam = useCsamImageReveal(tile);
   const tileButton = (
     <button
@@ -1018,6 +1020,10 @@ function MediaTilePreview({
         </ContextMenuItem>}
         {onOpenImage && <ContextMenuItem className="text-xs" onSelect={() => onOpenImage(tile)}>
           <Expand className="size-3.5" aria-hidden="true" />Open image
+        </ContextMenuItem>}
+        {mediaType === "image" && <ContextMenuItem className="text-xs"
+          onSelect={() => navigate(`/files?${new URLSearchParams({ path: tile.path })}`)}>
+          <FolderSearch className="size-3.5" aria-hidden="true" />Show in file tree
         </ContextMenuItem>}
         {onClassify && <>
           {[...VIC_CATEGORIES, ...(customCategories ?? [])].map((entry) => <ContextMenuItem key={entry.value} className="gap-2 text-xs" disabled={classificationSaving}

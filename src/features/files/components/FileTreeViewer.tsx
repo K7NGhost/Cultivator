@@ -962,6 +962,12 @@ export function FileTreeViewer({
   }, [sourceTreeData]);
 
   useEffect(() => {
+    if (!selectedDirectory || !treePanel.size.height) return;
+    treeRef.current?.openParents(selectedDirectory.id);
+    void treeRef.current?.scrollTo(selectedDirectory.id);
+  }, [selectedDirectory, treeData, treePanel.size.height]);
+
+  useEffect(() => {
     saveFileTreeOpenState(treeOpenState);
   }, [treeOpenState]);
 

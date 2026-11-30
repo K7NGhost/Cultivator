@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useLocation } from "react-router-dom";
 import { AlertCircle, Plus, Play, Search } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -73,6 +74,7 @@ import type { PythonPlugin } from "@/features/plugins";
 import { cn } from "@/lib/utils";
 import { notifyFilesWorkspaceReady } from "../events/workspaceReadiness";
 import { isBrowsableDirectory, isBrowsableZip, isZipDirectory, loadArchiveDirectory } from "../services/archiveBrowser";
+import { resolveFileLocation } from "../services/fileLocation";
 
 function getPluginTargetLabel(target: PythonPlugin["target"]) {
   switch (target) {
@@ -142,6 +144,9 @@ function createFileViewPageInfo(
 }
 
 export function FilesPage() {
+  const location = useLocation();
+  const revealedLocation = useRef<string | null>(null);
+  const navigationLocation = useRef(location.key);
   const { error, isLoading, listing } = useEvidence();
   const { activeCase } = useCases();
   const [evidenceTreeRoot, setEvidenceTreeRoot] = useState<EvidenceTreeNode | null>(listing?.tree ?? null);
@@ -610,6 +615,53 @@ export function FilesPage() {
       isCurrent = false;
     };
   }, [selectedEntry]);
+
+  useEffect(() => {
+    if (navigationLocation.current !== location.key) {
+      navigationLocation.current = location.key;
+      directoryRequest.current++;
+      setIsEntriesLoading(false);
+    }
+    const path = new URLSearchParams(location.search).get("path");
+    if (location.pathname !== "/files" || !path || !activeCase || isDataSourcesLoading || !treeRootNodes.length ||
+        revealedLocation.current === location.key) return;
+    revealedLocation.current = location.key;
+    const version = ++directoryRequest.current;
+    const scope = treeScope.current;
+    const current = () => directoryRequest.current === version && treeScope.current === scope;
+    const check = () => { if (!current()) throw new Error("File navigation cancelled."); };
+    setEntriesError(null);
+    setIsEntriesLoading(true);
+    void resolveFileLocation(treeRootNodes, path, async (node, offset) => {
+      if (node.kind === "datasource") return { entries: (node.children ?? []).map(treeNodeToDirectoryEntry) };
+      if (isZipDirectory(node)) {
+        const archive = await loadArchiveDirectory(node.path, offset);
+        return { entries: archive.entries, archive };
+      }
+      return { entries: await invoke<EvidenceDirectoryEntry[]>("list_directory_entries", { path: node.path }) };
+    }, check, async child => {
+      const entries = await invoke<EvidenceDirectoryEntry[]>("describe_paths", { paths: [child] });
+      return entries[0];
+    }).then(result => {
+      if (!current()) return;
+      const update = (nodes: EvidenceTreeNode[]) => result.branches.reduce(
+        (tree, branch) => replaceTreeNodeChildren(tree, branch.parent.id, branch.children), nodes);
+      setDataSourceTreeNodes(update);
+      setEvidenceTreeRoot(root => root ? update([root])[0] : null);
+      setSelectedFileView(null);
+      selectedFileViewRef.current = null;
+      setSelectedFileViewPageInfo(result.archive ?? null);
+      setSelectedDirectory(result.directory);
+      setVisibleEntries(result.entries);
+      setSelectedEntry(result.entry);
+      setPreviewError(null);
+      setIsFileViewPageLoading(false);
+    }).catch(error => {
+      if (current()) setEntriesError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (current()) setIsEntriesLoading(false);
+    });
+  }, [location.pathname, location.search, location.key, activeCase, isDataSourcesLoading, treeRootNodes]);
 
   async function loadDirectoryEntries(
     node: EvidenceTreeNode,
