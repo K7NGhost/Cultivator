@@ -3,6 +3,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useNavigate } from "react-router-dom";
+import { mediaFileLocationUrl } from "@/features/files/services/fileLocation";
 import {
   FixedSizeGrid,
   type GridChildComponentProps,
@@ -1022,7 +1023,7 @@ function MediaTilePreview({
           <Expand className="size-3.5" aria-hidden="true" />Open image
         </ContextMenuItem>}
         {mediaType === "image" && <ContextMenuItem className="text-xs"
-          onSelect={() => navigate(`/files?${new URLSearchParams({ path: tile.path })}`)}>
+          onSelect={() => navigate(mediaFileLocationUrl(tile))}>
           <FolderSearch className="size-3.5" aria-hidden="true" />Show in file tree
         </ContextMenuItem>}
         {onClassify && <>

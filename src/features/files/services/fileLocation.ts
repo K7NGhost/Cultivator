@@ -1,5 +1,13 @@
 import type { EvidenceDirectoryEntry, EvidenceTreeNode } from "@/features/evidence";
 import { archiveSourcePath, type ArchiveDirectoryPage } from "./archiveBrowser";
+import type { MediaItem } from "@/features/media/model/types";
+
+export function mediaFileLocationUrl(item: Pick<MediaItem, "path" | "metadata">) {
+  const archive = item.metadata.find(field => field.label === "Archive path")?.value;
+  const member = item.metadata.find(field => field.label === "Archive member")?.value;
+  const params = new URLSearchParams(archive && member ? { path: archive, member } : { path: item.path });
+  return `/files?${params}`;
+}
 
 function cleaned(path: string) {
   return path.replace(/\\/g, "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "");
@@ -29,9 +37,33 @@ export async function resolveFileLocation(
   readDirectory: (node: EvidenceTreeNode, offset: number) => Promise<DirectoryPage>,
   check: () => void,
   describePath?: (path: string) => Promise<EvidenceDirectoryEntry | undefined>,
+  archiveMember?: string | null,
 ) {
   const source = archiveSourcePath(path) ?? path;
-  const matches = (node: EvidenceTreeNode) => containsFilePath(node.path, path) || containsFilePath(node.path, source);
+  let member = archiveMember?.replace(/\\/g, "/");
+  if (archiveSourcePath(path) && !member && describePath) {
+    const entry = await describePath(path);
+    check();
+    const marker = `${source}!/`;
+    member = entry?.displayPath?.startsWith(marker) ? entry.displayPath.slice(marker.length) : undefined;
+  }
+  const entryMember = (entry: Pick<EvidenceDirectoryEntry, "path" | "displayPath">) => {
+    const archive = archiveSourcePath(entry.path);
+    if (!archive || normalized(archive) !== normalized(source)) return undefined;
+    // ZIP URIs contain entry IDs, not an ancestry path. displayPath retains
+    // the original, case-sensitive member name recorded by the ZIP index.
+    const marker = `${archive}!/`;
+    return entry.displayPath?.startsWith(marker) ? entry.displayPath.slice(marker.length) : undefined;
+  };
+  const matches = (entry: Pick<EvidenceDirectoryEntry, "path" | "displayPath">) => {
+    if (archiveSourcePath(entry.path)) {
+      const name = entryMember(entry);
+      return member && name !== undefined ? member === name || member.startsWith(`${name}/`) : entry.path === path;
+    }
+    return containsFilePath(entry.path, source);
+  };
+  const isTarget = (entry: Pick<EvidenceDirectoryEntry, "path" | "displayPath">) =>
+    member ? entryMember(entry) === member : normalized(entry.path) === normalized(path);
   const candidates: EvidenceTreeNode[] = [];
   const visit = (nodes: EvidenceTreeNode[]) => {
     for (const node of nodes) {
@@ -44,7 +76,7 @@ export async function resolveFileLocation(
   if (!node) throw new Error("This image is outside the available data source folders.");
   const branches: Array<{ parent: EvidenceTreeNode; children: EvidenceTreeNode[] }> = [];
   // Start from the containing directory even when the file is already loaded.
-  if (normalized(node.path) === normalized(path)) {
+  if (isTarget(node)) {
     const findParent = (nodes: EvidenceTreeNode[]): EvidenceTreeNode | undefined => {
       for (const parent of nodes) {
         if (parent.children?.some(child => child.id === node.id)) return parent;
@@ -64,7 +96,7 @@ export async function resolveFileLocation(
       page = await readDirectory(node, offset);
       check();
       entries.push(...page.entries);
-      next = page.entries.find(entry => matches({ ...entry, files: 0 }));
+      next = page.entries.find(matches);
       if (!next && page.archive?.hasNextPage && page.entries.length === 0) throw new Error("The archive directory could not be read completely.");
       offset = (page.archive?.offset ?? offset) + page.entries.length;
     } while (!next && page.archive?.hasNextPage);
@@ -86,7 +118,7 @@ export async function resolveFileLocation(
     if (page.archive?.hasNextPage) children.push({ id: `${node.id}:more:${offset}`, name: "Load more entries…", path: node.path,
       kind: "directory", files: 0, loadMore: { parentId: node.id, offset } });
     branches.push({ parent: node, children });
-    if (normalized(next.path) === normalized(path)) return { directory: node, entry: next, entries: page.entries, branches, archive: page.archive };
+    if (isTarget(next)) return { directory: node, entry: next, entries: page.entries, branches, archive: page.archive };
     node = nestedFileNode(node, next);
   }
 }

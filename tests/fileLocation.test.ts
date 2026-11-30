@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { EvidenceDirectoryEntry, EvidenceTreeNode } from "../src/features/evidence/model/types";
-import { containsFilePath, resolveFileLocation } from "../src/features/files/services/fileLocation";
+import { containsFilePath, mediaFileLocationUrl, resolveFileLocation } from "../src/features/files/services/fileLocation";
 
 const entry = (path: string, kind: "file" | "directory" = "directory"): EvidenceDirectoryEntry =>
   ({ id: path, name: path.split("/").at(-1)!, path, kind });
@@ -41,22 +41,47 @@ test("a file beyond the native listing limit is resolved directly", async () => 
   expect(result.branches[0].children.some(child => child.path === photo.path)).toBe(true);
 });
 
-test("ZIP images resolve through later archive pages without selecting an extracted cache file", async () => {
+test("staged ZIP images navigate using original archive provenance", () => {
+  const archive = "C:\\evidence\\Android & Phone.zip";
+  const member = "data/media/0/DCIM/Camera/a #1 & 2.jpg";
+  const url = mediaFileLocationUrl({ path: "C:/case/artifacts/image-metadata/zip/random/a.jpg",
+    metadata: [{ label: "Archive path", value: archive }, { label: "Archive member", value: member }] });
+  const params = new URLSearchParams(url.split("?")[1]);
+  expect(params.get("path")).toBe(archive);
+  expect(params.get("member")).toBe(member);
+});
+
+test("ZIP images resolve through later archive pages using opaque entry IDs and case-sensitive member names", async () => {
   const zip = "C:/evidence/phone.zip";
-  const virtualRoot = `zip://${Buffer.from(zip).toString("hex")}/revision/12`;
-  const photo = entry(`${virtualRoot}/DCIM/photo.jpg`, "file");
+  const virtualRoot = `zip://${Buffer.from(zip).toString("hex")}/revision`;
+  const zipEntry = (id: number, name: string, member: string, kind: "directory" | "file" = "directory") =>
+    ({ ...entry(`${virtualRoot}/${id}/${name}`, kind), displayPath: `${zip}!/${member}` });
+  const dcim = zipEntry(42, "DCIM", "DCIM");
+  const photo = zipEntry(99, "photo.jpg", "DCIM/photo.jpg", "file");
   const calls: Array<[string, number]> = [];
-  const result = await resolveFileLocation([{ ...root(zip), kind: "file" }], photo.path,
+  const result = await resolveFileLocation([{ ...root(zip), kind: "file" }], zip,
     async (node, offset) => {
       calls.push([node.path, offset]);
       const entries = node.path === zip ? (offset === 0
-        ? [entry(`${virtualRoot}/unrelated`)] : [entry(`${virtualRoot}/DCIM`)]) : [photo];
+        ? [zipEntry(12, "unrelated", "unrelated")] : [dcim]) : [zipEntry(98, "PHOTO.jpg", "DCIM/PHOTO.jpg", "file"), photo];
       return { entries, archive: { entries, offset, limit: 1, totalCount: 2, hasNextPage: node.path === zip && offset === 0 } };
-    }, () => {});
-  expect(calls).toEqual([[zip, 0], [zip, 1], [`${virtualRoot}/DCIM`, 0]]);
+    }, () => {}, undefined, "DCIM/photo.jpg");
+  expect(calls).toEqual([[zip, 0], [zip, 1], [dcim.path, 0]]);
   expect(result.entry.path).toBe(photo.path);
-  expect(result.directory.path).toBe(`${virtualRoot}/DCIM`);
+  expect(result.directory.path).toBe(dcim.path);
   expect(result.archive?.offset).toBe(0);
+});
+
+test("direct ZIP image URIs use their recorded member path to find ancestor directories", async () => {
+  const zip = "C:/evidence/phone.zip";
+  const prefix = `zip://${Buffer.from(zip).toString("hex")}/revision`;
+  const dcim = { ...entry(`${prefix}/71/DCIM`), displayPath: `${zip}!/DCIM` };
+  const photo = { ...entry(`${prefix}/83/photo.jpg`, "file"), displayPath: `${zip}!/DCIM/photo.jpg` };
+  const result = await resolveFileLocation([{ ...root(zip), kind: "file" }], photo.path,
+    async node => ({ entries: node.path === zip ? [dcim] : [photo] }), () => {},
+    async path => { expect(path).toBe(photo.path); return photo; });
+  expect(result.entry).toEqual(photo);
+  expect(result.directory.path).toBe(dcim.path);
 });
 
 test("navigation cancellation stops traversal after a pending directory read", async () => {

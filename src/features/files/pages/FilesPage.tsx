@@ -622,7 +622,8 @@ export function FilesPage() {
       directoryRequest.current++;
       setIsEntriesLoading(false);
     }
-    const path = new URLSearchParams(location.search).get("path");
+    const params = new URLSearchParams(location.search);
+    const path = params.get("path");
     if (location.pathname !== "/files" || !path || !activeCase || isDataSourcesLoading || !treeRootNodes.length ||
         revealedLocation.current === location.key) return;
     revealedLocation.current = location.key;
@@ -642,7 +643,7 @@ export function FilesPage() {
     }, check, async child => {
       const entries = await invoke<EvidenceDirectoryEntry[]>("describe_paths", { paths: [child] });
       return entries[0];
-    }).then(result => {
+    }, params.get("member")).then(result => {
       if (!current()) return;
       const update = (nodes: EvidenceTreeNode[]) => result.branches.reduce(
         (tree, branch) => replaceTreeNodeChildren(tree, branch.parent.id, branch.children), nodes);
