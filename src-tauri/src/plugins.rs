@@ -26,6 +26,7 @@ use tauri_plugin_opener::OpenerExt;
 
 mod artifact_spool;
 mod builtin;
+pub(crate) use builtin::zip_modified_time;
 mod bundle;
 mod cancellation;
 mod execution;

@@ -7,6 +7,7 @@ import {
   type MouseEvent,
 } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { archiveSourcePath, isBrowsableDirectory, isBrowsableZip } from "../services/archiveBrowser";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import {
   AutoSizer,
@@ -322,7 +323,7 @@ function createFileRows(entries: EvidenceDirectoryEntry[]): FileRow[] {
     entry,
     id: entry.id,
     name: entry.name,
-    path: entry.path,
+    path: entry.displayPath ?? entry.path,
     type: getEntryType(entry),
     sizeValue: entry.kind === "directory" ? 0 : (entry.size ?? 0),
     modifiedValue: entry.modifiedMs ?? 0,
@@ -496,7 +497,8 @@ function getContainingFolderPath(entry: EvidenceDirectoryEntry) {
 
 async function openContainingFolder(entry: EvidenceDirectoryEntry) {
   try {
-    await openPath(getContainingFolderPath(entry));
+    const archive = archiveSourcePath(entry.path);
+    await openPath(getContainingFolderPath(archive ? { ...entry, path: archive, kind: "file" } : entry));
   } catch (caughtError) {
     console.error("Failed to open containing folder", caughtError);
   }
@@ -950,7 +952,7 @@ function FileListRow({
             onSelectEntry(row.entry);
           }}
           onDoubleClick={() => {
-            if (row.entry.kind === "directory") {
+            if (isBrowsableDirectory(row.entry)) {
               onOpenFolder(row.entry);
             }
           }}
@@ -969,6 +971,7 @@ function FileListRow({
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-48">
+        {isBrowsableZip(row.entry) && <ContextMenuItem className="text-xs" onSelect={() => onOpenFolder(row.entry)}><FolderOpen className="size-3.5" aria-hidden="true" />Browse ZIP</ContextMenuItem>}
         {row.entry.kind === "directory" ? (
           <ContextMenuItem
             className="text-xs"

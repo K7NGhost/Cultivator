@@ -1,6 +1,8 @@
 export type EvidenceEntryKind = "datasource" | "directory" | "file";
 
 export type EvidenceTreeNode = {
+  displayPath?: string;
+  loadMore?: { parentId: string; offset: number };
   id: string;
   name: string;
   path: string;
@@ -13,6 +15,7 @@ export type EvidenceTreeNode = {
 };
 
 export type EvidenceDirectoryEntry = {
+  displayPath?: string;
   id: string;
   name: string;
   path: string;

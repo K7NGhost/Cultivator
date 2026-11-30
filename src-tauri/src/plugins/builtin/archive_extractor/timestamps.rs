@@ -7,7 +7,7 @@ use std::{
 };
 use zip::{extra_fields::ExtraField, read::ZipFile};
 
-pub(super) fn zip_modified_time<R: Read>(file: &ZipFile<'_, R>) -> Option<SystemTime> {
+pub(crate) fn zip_modified_time<R: Read>(file: &ZipFile<'_, R>) -> Option<SystemTime> {
     // Prefer absolute timestamps over the timezone-free, two-second DOS timestamp.
     for field in file.extra_data_fields() {
         if let ExtraField::Ntfs(ntfs) = field {

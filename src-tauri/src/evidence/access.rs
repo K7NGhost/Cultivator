@@ -420,6 +420,7 @@ impl Write for CheckedWriter<'_> {
     }
 }
 pub(crate) fn read_prefix(path: &Path, count: usize) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = crate::zip_browser::prefix(path, count)? { return Ok(bytes); }
     if let Some(file) = indexed_metadata(path)? {
         return request(
             &file,
@@ -443,6 +444,7 @@ pub(crate) fn ensure_local_checked(
     path: &Path,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<PathBuf, String> {
+    if let Some(local) = crate::zip_browser::ensure_local(path, cancelled)? { return Ok(local); }
     let Some(file) = indexed_metadata(path)? else {
         return Ok(path.to_path_buf());
     };

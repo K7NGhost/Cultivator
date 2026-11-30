@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { archiveSourcePath, isArchiveMember, isBrowsableZip, prepareArchiveMember } from "../services/archiveBrowser";
 import {
   Tree,
   type NodeRendererProps,
@@ -159,16 +160,16 @@ function buildRealTreeNodes(
   const visibleNodes: AutopsyTreeNode[] = [];
 
   for (const node of nodes) {
-    if (node.kind === "file" && !options.showFileLeaves) {
+    if (node.kind === "file" && !isBrowsableZip(node) && !options.showFileLeaves) {
       continue;
     }
 
     const children = buildRealTreeNodes(node.children ?? [], options);
     const lazyChildren =
       children.length === 0 &&
-      node.kind === "directory" &&
+      (node.kind === "directory" || isBrowsableZip(node)) &&
       node.children === undefined &&
-      (node.childCount ?? node.files) > 0
+      ((node.childCount ?? node.files) > 0 || isBrowsableZip(node))
         ? [
             {
               id: `${node.id}:loading`,
@@ -738,7 +739,7 @@ function EvidenceTreeNodeRow({
           variant="ghost"
           size="icon"
           className="size-5 shrink-0 rounded-sm hover:bg-transparent"
-          disabled={node.isLeaf || node.data.kind === "file"}
+          disabled={node.isLeaf}
           aria-label={node.isOpen ? "Collapse item" : "Expand item"}
           onClick={() => {
             if (node.isInternal) {
@@ -811,7 +812,7 @@ function EvidenceTreeNodeRow({
                 ) : (
                   <FolderOpen className="size-3.5" aria-hidden="true" />
                 )}
-                {node.data.kind === "file" ? "Open file" : "Open folder"}
+                {node.data.kind === "file" ? "Open file" : isArchiveMember(node.data.path) ? "Open ZIP file" : "Open folder"}
               </ContextMenuItem>
               <ContextMenuItem
                 className="text-xs"
@@ -873,7 +874,10 @@ function EvidenceTreeNodeRow({
 
 async function openTreeNodePath(node: AutopsyTreeNode) {
   try {
-    await openPath(node.path);
+    const path = isArchiveMember(node.path)
+      ? node.kind === "file" ? await prepareArchiveMember(node.path) : archiveSourcePath(node.path)
+      : node.path;
+    if (path) await openPath(path);
   } catch (error) {
     console.error(`Failed to open ${node.path}`, error);
   }
@@ -881,7 +885,7 @@ async function openTreeNodePath(node: AutopsyTreeNode) {
 
 async function revealTreeNodePath(node: AutopsyTreeNode) {
   try {
-    await revealItemInDir(node.path);
+    await revealItemInDir(archiveSourcePath(node.path) ?? node.path);
   } catch (error) {
     console.error(`Failed to reveal ${node.path}`, error);
   }

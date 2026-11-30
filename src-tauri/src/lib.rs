@@ -40,6 +40,7 @@ mod scripting;
 #[path = "tauri/commands.rs"]
 mod tauri_commands;
 pub mod thumbnails;
+mod zip_browser;
 
 const MAX_TREE_DEPTH: usize = 12;
 const MAX_DIRECTORY_CHILDREN: usize = 500;
@@ -132,6 +133,8 @@ struct DirectoryTreeNode {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DirectoryEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_path: Option<String>,
     id: String,
     name: String,
     path: String,
@@ -513,6 +516,9 @@ async fn list_directory_entries(path: String) -> Result<Vec<DirectoryEntry>, Str
 
 fn list_directory_entries_impl(path: String) -> Result<Vec<DirectoryEntry>, String> {
     let directory = PathBuf::from(path);
+    if zip_browser::is_zip(&directory) || zip_browser::is_virtual(&directory) {
+        return Ok(zip_browser::page(&directory, 0, MAX_LIST_ENTRIES)?.entries);
+    }
 
     if !directory.is_dir() && evidence::indexed_metadata(&directory)?.is_none() {
         return Err("Selected tree item is not a directory.".to_string());
@@ -534,7 +540,7 @@ fn describe_paths_impl(paths: Vec<String>) -> Result<Vec<DirectoryEntry>, String
     for path in paths {
         let path = PathBuf::from(path);
 
-        if !path.exists() && evidence::indexed_metadata(&path)?.is_none() {
+        if !path.exists() && !zip_browser::is_virtual(&path) && evidence::indexed_metadata(&path)?.is_none() {
             continue;
         }
 
@@ -2343,9 +2349,11 @@ fn looks_like_deleted_file(path: &Path) -> bool {
 }
 
 fn build_directory_entry(path: &Path) -> Result<DirectoryEntry, String> {
+    if let Some(entry) = zip_browser::describe(path)? { return Ok(entry); }
     if let Some(file) = evidence::indexed_metadata(path)? {
         let directory = file.metadata.kind == inodex::filesystem::FileKind::Directory;
         return Ok(DirectoryEntry {
+            display_path: None,
             id: path.to_string_lossy().into_owned(),
             name: display_name(path),
             path: path.to_string_lossy().into_owned(),
@@ -2382,6 +2390,7 @@ fn build_directory_entry(path: &Path) -> Result<DirectoryEntry, String> {
         .map(|duration| duration.as_millis());
 
     Ok(DirectoryEntry {
+        display_path: None,
         id: path.to_string_lossy().to_string(),
         name: display_name(path),
         path: path.to_string_lossy().to_string(),
@@ -2547,6 +2556,7 @@ pub fn run() {
         .manage(jobs::JobManager::new())
         .setup(|app| {
             let handle = app.handle().clone();
+            zip_browser::initialize(handle.path().app_cache_dir()?.join("zip-browser"));
             let mcp_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 mcp_handle.state::<mcp::Service>().initialize(&mcp_handle).await;
@@ -2565,6 +2575,7 @@ pub fn run() {
         .manage(SearchRegistry::default())
         .manage(mcp::Service::default())
         .invoke_handler(tauri::generate_handler![
+            zip_browser::zip_directory_page,
             mcp::mcp_status,
             mcp::mcp_start,
             mcp::mcp_stop,

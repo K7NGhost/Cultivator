@@ -1,4 +1,5 @@
 mod archive_extractor;
+pub(crate) use archive_extractor::zip_modified_time;
 mod clip_classification;
 mod drone_carving;
 mod drone_telemetry;
