@@ -7,7 +7,9 @@ import license from "./maplibre-license.txt?raw";
 import runtime from "./mapHtmlRuntime.js?raw";
 import css from "./mapHtml.css?raw";
 
+export function createPortableMapHtml(options: MapHtmlOptions) { return createMapHtml({ ...options, streetStyleUrl: options.streetStyleUrl ?? import.meta.env.VITE_MAP_STYLE_URL }, { library, worker, mapCss, license, runtime, css }); }
+
 export async function exportMapHtml(caseDatabasePath: string, options: MapHtmlOptions) {
-  const html = createMapHtml(options, { library, worker, mapCss, license, runtime, css });
+  const html = createPortableMapHtml(options);
   return invoke<string | null>("export_map_html", { caseDatabasePath, html });
 }

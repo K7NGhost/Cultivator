@@ -109,11 +109,14 @@ pub async fn drone_telemetry_page(
     artifact_id: String,
     page: usize,
     query: String,
+    page_size: Option<usize>,
 ) -> Result<dat::TelemetryPage, String> {
     let flight = dataset(case_database_path, artifact_id).await?;
-    tauri::async_runtime::spawn_blocking(move || flight.page(page, 100, &query, ""))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        flight.page(page, page_size.unwrap_or(100), &query, "")
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

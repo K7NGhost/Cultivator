@@ -1,12 +1,13 @@
 import type { StyleSpecification } from "maplibre-gl";
 
 export type Basemap = "streets" | "satellite";
+export const DEFAULT_STREET_STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 
 /** Shared by flight maps and artifact location previews. */
 export function basemapStyle(basemap: Basemap): string | StyleSpecification {
   if (basemap === "streets") {
     return import.meta.env.VITE_MAP_STYLE_URL ||
-      `https://tiles.openfreemap.org/styles/${document.documentElement.classList.contains("dark") ? "dark" : "positron"}`;
+      (document.documentElement.classList.contains("dark") ? "https://tiles.openfreemap.org/styles/dark" : DEFAULT_STREET_STYLE_URL);
   }
   return {
     version: 8,

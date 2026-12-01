@@ -400,3 +400,14 @@ td a {
     min-width: 0;
   }
 }
+
+.report-map { margin:12px 0; border:1px solid #ccc; background:#f4f4f5; overflow:hidden }
+.report-map svg { display:block; width:100%; height:auto; cursor:grab; touch-action:none }
+.report-map svg:active { cursor:grabbing }
+.report-map-point { r:var(--map-point-radius,4px); cursor:pointer }
+.report-map-controls,.report-map-details { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:6px 8px; background:#fff; font-size:11px }
+.report-map-controls button { border:1px solid #bbb; border-radius:3px; background:#fff; padding:3px 8px; cursor:pointer }
+.report-map figcaption { padding:8px; font-size:10px; background:#fff; overflow-wrap:anywhere }
+.report-map svg:focus-visible,.report-map-point:focus-visible { outline:2px solid #ea580c }
+tr:focus { outline:2px solid #ea580c; background:#fff7ed }
+@media print { .report-map-controls,.report-map-details { display:none } .report-map { break-inside:avoid } }

@@ -22,6 +22,18 @@ function embedded(html: string, id: string) {
 }
 
 describe("portable HTML maps", () => {
+  test("saved basemaps embed the image and georeferencing for offline MapLibre navigation", () => {
+    const savedBasemap={image:"data:image/png;base64,example",coordinates:[[10,21],[11,21],[11,20],[10,20]] as [[number,number],[number,number],[number,number],[number,number]],kind:"satellite" as const,attribution:"Imagery credits",capturedAt:"2026-12-01T00:00:00Z"};
+    const html=createMapHtml({...options(),basemap:"saved",savedBasemap},assets);
+    expect(embedded(html,"map-data").savedBasemap).toEqual(savedBasemap);
+    expect(embedded(html,"map-data").basemap).toBe("saved");
+    expect(html).toContain('value="saved"');
+    expect(html).toContain("Points only (no basemap)");
+  });
+  test("street exports default to the app's OpenFreeMap provider and retain configured styles", () => {
+    expect(embedded(createMapHtml(options(),assets),"map-data").streetStyleUrl).toBe("https://tiles.openfreemap.org/styles/positron");
+    expect(embedded(createMapHtml({...options(),streetStyleUrl:"https://maps.example/style.json"},assets),"map-data").streetStyleUrl).toBe("https://maps.example/style.json");
+  });
   test("retains the selected timezone and time filter, with display conversions separate from raw timestamps", () => {
     const original=layer();
     const dates={from:"2026-11-10",to:"2026-11-10",fromTime:"19:00",toTime:"19:30",includeUndated:false};

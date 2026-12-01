@@ -4,6 +4,10 @@ mod artifacts;
 mod data;
 mod html;
 mod media;
+mod points;
+mod satellite;
+mod map_viewer;
+mod interactive_maps;
 mod sections;
 mod storage;
 mod types;
@@ -120,6 +124,10 @@ pub async fn generate_case_report(
             media_categories: request.media_categories.clone(),
             artifact_tags: request.artifact_tags.clone(),
             media_files,
+            map_selection_ids: request.map_selection_ids.clone(),
+            include_map: request.include_map,
+            map_viewer: (!request.interactive_maps.is_empty()).then(||"maplibre".into()),
+            include_satellite: request.include_map && request.include_satellite,
             counts,
             size_bytes,
             sha256,
@@ -154,6 +162,8 @@ fn validate(request: &mut ReportRequest) -> Result<(), String> {
     if request.examiner.chars().count() > 200 || request.notes.chars().count() > 20_000 {
         return Err("Examiner or report notes exceed the allowed length.".into());
     }
+    if request.satellite_maps.len()>100 || request.satellite_maps.iter().map(|image|image.png.len()).sum::<usize>()>32*1024*1024 { return Err("Too many satellite images in one report".into()); }
+    if request.interactive_maps.len()>2 || request.interactive_maps.iter().any(|map| !matches!(map.section,ReportSection::MapPoints|ReportSection::DronePoints) || map.html.len()>32*1024*1024) { return Err("Invalid interactive report map".into()); }
     let mut sections = HashSet::new();
     request.sections.retain(|section| sections.insert(*section));
     if request.sections.is_empty() {

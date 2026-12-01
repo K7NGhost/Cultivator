@@ -14,7 +14,7 @@ const dateDescription = snapshot.dates.from || snapshot.dates.to
   ? `Dates: ${snapshot.dates.from || "any start"} through ${snapshot.dates.to || "any end"} (inclusive).` : "All dates.";
 const timeDescription = snapshot.dates.fromTime || snapshot.dates.toTime
   ? `Daily time: ${snapshot.dates.fromTime || "00:00:00"} through ${snapshot.dates.toTime || "23:59:59"} (inclusive; earlier end crosses midnight).` : "All times of day.";
-document.getElementById("dates").textContent = `${dateDescription} ${timeDescription} Timezone: ${snapshot.timeZone || "UTC"}. Unknown timezones retain recorded clocks. Missing dates/times ${snapshot.dates.includeUndated ? "included" : "excluded when filtering"}.`;
+document.getElementById("dates").textContent = snapshot.scopeDescription || `${dateDescription} ${timeDescription} Timezone: ${snapshot.timeZone || "UTC"}. Unknown timezones retain recorded clocks. Missing dates/times ${snapshot.dates.includeUndated ? "included" : "excluded when filtering"}.`;
 
 function displayValue(value, depth = 0) {
   if (depth > 32) return value;
@@ -27,17 +27,24 @@ function displayValue(value, depth = 0) {
 let map;
 let library;
 let timer;
-let offline = snapshot.basemap === "offline";
+let offline = snapshot.basemap === "offline" || snapshot.basemap === "saved";
 let fitted = false;
 const fallbackStyle = { version: 8, sources: {}, layers: [{ id: "background", type: "background", paint: { "background-color": "#e5e9ed" } }] };
 function style(kind) {
   if (kind === "offline") return fallbackStyle;
-  return { version: 8, sources: { basemap: { type: "raster", tileSize: 256,
-    tiles: kind === "satellite" ? ["https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"] : ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-    attribution: kind === "satellite" ? 'Imagery &copy; <a href="https://www.esri.com/">Esri</a>' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>' } },
+  if (kind === "saved") return snapshot.savedBasemap ? { version:8, sources:{ basemap:{ type:"image",url:snapshot.savedBasemap.image,coordinates:snapshot.savedBasemap.coordinates } },layers:[...fallbackStyle.layers,{id:"saved-basemap",type:"raster",source:"basemap",paint:{"raster-fade-duration":0}}] } : fallbackStyle;
+  if (kind === "streets") return snapshot.streetStyleUrl || "https://tiles.openfreemap.org/styles/positron";
+  return { version: 8, sources: { basemap: { type: "raster", tileSize: 256, maxzoom: 19,
+    tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+    attribution: 'Imagery &copy; <a href="https://www.esri.com/">Esri</a>' } },
     layers: [{ id: "basemap", source: "basemap", type: "raster" }] };
 }
 function visibleFeatures() { return payload.features.filter((feature) => shown.has(feature.properties._cvLayer)); }
+function useOfflineBasemap() {
+  clearTimeout(timer); offline = true;
+  selector.value = snapshot.savedBasemap ? "saved" : "offline";
+  map.setStyle(style(selector.value), { diff: false });
+}
 function bounds(features) {
   const longitudes = [];
   let south = Infinity, north = -Infinity;
@@ -71,6 +78,13 @@ function fit() {
 function update() {
   map.getSource(sourceId)?.setData({ type: "FeatureCollection", features: visibleFeatures() });
 }
+function readableValue(value, depth = 0) {
+  if (depth > 32) return "[Nested value]";
+  if (value == null) return "?";
+  if (Array.isArray(value)) return value.map(item => readableValue(item, depth + 1)).join("\n");
+  if (typeof value === "object") return Object.entries(value).map(([key,item]) => `${key}: ${readableValue(item, depth + 1)}`).join("\n");
+  return String(value);
+}
 function showProperties(item) {
   const box = document.getElementById("properties");
   box.replaceChildren();
@@ -84,11 +98,11 @@ function showProperties(item) {
     values.Longitude = item.geometry.coordinates[0]; values.Latitude = item.geometry.coordinates[1];
     if (item.geometry.coordinates[2] !== undefined) values.Elevation = item.geometry.coordinates[2];
   }
-  for (const [key, value] of [...Object.entries(values), ...Object.entries(item.properties).filter(([key]) => !key.startsWith("_cv"))]) {
+  for (const [key, value] of [...Object.entries(values), ...Object.entries(item.properties).filter(([key]) => !key.startsWith("_cv") && key !== "cultivatorPointKey")]) {
     if (value === undefined) continue;
     const label = document.createElement("dt"), content = document.createElement("dd");
     const display = displayValue(value);
-    label.textContent = key; content.textContent = typeof display === "string" ? display : JSON.stringify(display, null, 2);
+    label.textContent = key; content.textContent = readableValue(display);
     if (typeof value === "string") content.title = value;
     list.append(label, content);
   }
@@ -121,7 +135,7 @@ try {
   selector.value = snapshot.basemap;
   // The offline background is available immediately. Network tiles are added
   // only after the embedded geometry has been installed.
-  map = new library.Map({ container: "map", style: fallbackStyle, center: [0,0], zoom: 1, attributionControl: { compact: true } });
+  map = new library.Map({ container: "map", style: fallbackStyle, center: [0,0], zoom: 1, canvasContextAttributes: { preserveDrawingBuffer: true }, attributionControl: { compact: true, customAttribution: snapshot.savedBasemap?.attribution } });
   map.addControl(new library.NavigationControl(), "top-right");
   map.addControl(new library.ScaleControl({ unit: "metric" }), "bottom-left");
   map.on("style.load", () => {
@@ -130,12 +144,12 @@ try {
     map.addLayer({ id: "export-lines", type: "line", source: sourceId, filter: ["in",["geometry-type"],["literal",["LineString","Polygon"]]], layout: { "line-cap":"round", "line-join":"round" }, paint: { "line-color":["get","_cvColor"], "line-width":3 } });
     map.addLayer({ id: "export-points", type: "circle", source: sourceId, filter: ["==",["geometry-type"],"Point"], paint: { "circle-color":["get","_cvColor"], "circle-radius":5, "circle-stroke-color":"#ffffff", "circle-stroke-width":1.5 } });
     if (!fitted) { fit(); fitted = true; }
-    status.textContent = offline ? "Offline background. Embedded map features remain available." : "Map data is embedded. Basemap imagery requires internet access.";
+    status.textContent = offline ? selector.value === "saved" ? `Saved ${snapshot.savedBasemap.kind} basemap, captured ${snapshot.savedBasemap.capturedAt}. Offline coverage is limited to the saved area; points remain interactive.` : "Points only. No basemap is included; saved evidence points remain available." : "Map data is embedded. Basemap imagery requires internet access.";
   });
   function loadBasemap() {
-    clearTimeout(timer); offline = selector.value === "offline";
+    clearTimeout(timer); offline = selector.value === "offline" || selector.value === "saved";
     map.setStyle(style(selector.value), { diff: false });
-    if (!offline) timer = setTimeout(() => { if (!map.isStyleLoaded()) { offline = true; map.setStyle(fallbackStyle, { diff: false }); } }, 15000);
+    if (!offline) timer = setTimeout(() => { if (!map.isStyleLoaded()) useOfflineBasemap(); }, 15000);
   }
   map.once("load", () => { if (selector.value !== "offline") loadBasemap(); });
   selector.addEventListener("change", loadBasemap);
@@ -148,8 +162,8 @@ try {
       status.textContent = `Map error: ${String(event.error?.message || event.error)}`;
       return;
     }
-    if (!offline) { offline = true; clearTimeout(timer); map.setStyle(fallbackStyle, { diff: false }); }
-    status.textContent = "Basemap unavailable. Embedded map features remain visible.";
+    if (!offline) useOfflineBasemap();
+    status.textContent = snapshot.savedBasemap ? "Online basemap unavailable. Restoring the saved offline basemap." : "Basemap unavailable. Embedded map features remain visible.";
   });
   map.on("click", (event) => {
     if (!featureLayers.every((id) => map.getLayer(id))) return;

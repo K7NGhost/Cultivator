@@ -1,15 +1,20 @@
-import type { Basemap } from "@/lib/maps/mapStyles";
+import { DEFAULT_STREET_STYLE_URL, type Basemap } from "@/lib/maps/mapStyles";
 import type { MapDateFilter } from "../lib/dateFilter";
 import { geometryBounds, renderCollection } from "../lib/mapFeatures";
 import type { VisibleMapLayer } from "../types";
 import { formatInstant, parseTimestamp } from "../../../lib/timeZone";
 
+export type SavedBasemap = { image: string; coordinates: [[number,number],[number,number],[number,number],[number,number]]; attribution: string; capturedAt: string; kind: Basemap };
+
 export type MapHtmlOptions = {
   title: string;
   layers: VisibleMapLayer[];
   dates: MapDateFilter;
-  basemap: Basemap | "offline";
+  basemap: Basemap | "offline" | "saved";
+  savedBasemap?: SavedBasemap;
   exportedAt?: string;
+  scopeDescription?: string;
+  streetStyleUrl?: string;
   timeZone?: string;
 };
 
@@ -41,11 +46,14 @@ export function createMapHtml(options: MapHtmlOptions, assets: MapHtmlAssets): s
   collection.features.forEach((feature) => collectTimes(feature.properties));
   const snapshot = {
     title: options.title,
+    scopeDescription: options.scopeDescription,
     exportedAt: options.exportedAt ?? new Date().toISOString(),
     dates: options.dates,
     timeZone,
     localTimes: Object.fromEntries(localTimes),
     basemap: options.basemap,
+    savedBasemap: options.savedBasemap,
+    streetStyleUrl: options.streetStyleUrl ?? DEFAULT_STREET_STYLE_URL,
     bounds: geometryBounds(options.layers.flatMap((layer) => layer.collection.features.map((feature) => feature.geometry))),
     layers: options.layers.filter((layer) => layer.collection.features.length).map((layer) => ({
       id: layer.id, label: layer.label, source: layer.filePath, color: layer.color,
@@ -59,7 +67,7 @@ export function createMapHtml(options: MapHtmlOptions, assets: MapHtmlAssets): s
 <style>${assets.mapCss.replace(/<\/style/gi, "<\\/style")}\n${assets.css.replace(/<\/style/gi, "<\\/style")}</style>
 </head><body>
 <header><strong id="title"></strong><span id="summary"></span><button id="fit" type="button">Fit visible layers</button>
-<label>Basemap <select id="basemap"><option value="streets">Streets</option><option value="satellite">Satellite</option><option value="offline">Offline background</option></select></label>
+<label>Basemap <select id="basemap"><option value="streets">Streets</option><option value="satellite">Satellite</option>${options.savedBasemap ? '<option value="saved">Saved basemap (offline)</option>' : ''}<option value="offline">Points only (no basemap)</option></select></label>
 <button id="panels" type="button" aria-expanded="true">Details</button></header>
 <div id="workspace"><aside id="details"><h2>Layers</h2><div id="layers"></div><p id="dates"></p>
 <h2>Feature details</h2><div id="properties">Click a point, line or polygon to inspect it.</div>

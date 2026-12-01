@@ -25,11 +25,13 @@ export function droneTelemetryPage(
   artifactId: string,
   page: number,
   query: string,
+  pageSize = 100,
 ) {
   return invoke<TelemetryPage>("drone_telemetry_page", {
     caseDatabasePath,
     artifactId,
     page,
     query,
+    pageSize,
   });
 }

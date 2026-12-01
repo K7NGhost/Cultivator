@@ -92,6 +92,11 @@ async fn tag(pool: &SqlitePool, artifact: &str, entry: i64, value: &serde_json::
 
 fn request() -> ReportRequest {
     ReportRequest {
+        map_selection_ids: vec![],
+        include_map: false,
+        include_satellite: false,
+        satellite_maps: vec![],
+        interactive_maps: vec![],
         title: "Examination report".into(),
         examiner: "Report examiner".into(),
         notes: "Reviewed findings & notes".into(),
@@ -104,6 +109,177 @@ fn request() -> ReportRequest {
         media_categories: vec![0],
         artifact_tags: vec!["evidence".into()],
     }
+}
+
+#[tokio::test]
+async fn saved_map_and_drone_points_are_scoped_tables_with_optional_offline_maps() {
+    let (_directory, database, pool) = fixture().await;
+    sqlx::query("CREATE TABLE map_point_selections(id TEXT PRIMARY KEY,name TEXT,kind TEXT,created_at TEXT,payload TEXT)").execute(&pool).await.unwrap();
+    for (id, kind, longitude) in [
+        ("map-selection", "map", 10.0),
+        ("drone-selection", "drone", 11.0),
+    ] {
+        let payload = json!({"timeZone":"UTC","dates":{"from":"2026-01-01","to":"2026-01-02","includeUndated":false},"layers":[{"id":"original-layer","label":"Saved source","filePath":"/evidence/track.gpx","datasourceId":"phone","collection":{"features":[{"geometry":{"type":"Point","coordinates":[longitude,20.0]},"properties":{"timestamp":"2026-01-01T12:00:00Z","sourceFeature":3,"sourceVertex":9,"note":"<script>HOSTILE_POINT</script>"}}]}}]});
+        sqlx::query("INSERT INTO map_point_selections VALUES(?,?,?,'2026-01-01',?)")
+            .bind(id)
+            .bind(format!("Selection {id}"))
+            .bind(kind)
+            .bind(payload.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let catalog = case_report_catalog(database.clone()).await.unwrap();
+    assert_eq!(catalog.map_selections.len(), 2);
+    assert_eq!(catalog.map_selections[0].points, 1);
+    let mut options = request();
+    options.sections = vec![ReportSection::MapPoints, ReportSection::DronePoints];
+    options.map_selection_ids = vec!["map-selection".into()];
+    let report = generate_case_report(database.clone(), options.clone())
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&report.path).unwrap();
+    assert!(text.contains("10.0000000"));
+    assert!(!text.contains("Selection drone-selection"));
+    assert!(!text.contains("<svg"));
+    assert!(text.contains("&lt;script&gt;HOSTILE_POINT&lt;/script&gt;"));
+    assert!(text.contains("Source vertex: 9"));
+    options.map_selection_ids.push("drone-selection".into());
+    options.include_map = true;
+    let report = generate_case_report(database.clone(), options.clone())
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&report.path).unwrap();
+    assert_eq!(text.matches("<svg").count(), 2);
+    assert!(text.contains("Selection drone-selection"));
+    assert_eq!(report.counts.iter().map(|item| item.rows).sum::<u64>(), 2);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(1024, 672)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    options.include_satellite = true;
+    for id in ["map-selection", "drone-selection"] {
+        use sha2::{Digest, Sha256};
+        let raw: String = sqlx::query_scalar("SELECT payload FROM map_point_selections WHERE id=?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        options.satellite_maps.push(types::SatelliteMapImage {
+            selection_id: id.into(),
+            layer_id: "original-layer".into(),
+            snapshot_sha256: format!("{:x}", Sha256::digest(raw.as_bytes())),
+            captured_at: "2026-01-02T00:00:00Z".into(),
+            png: png.get_ref().clone(),
+            bounds: Some(if id == "map-selection" {
+                [9.9, 19.9, 10.1, 20.1]
+            } else {
+                [10.9, 19.9, 11.1, 20.1]
+            }),
+        });
+    }
+    let satellite = generate_case_report(database.clone(), options.clone())
+        .await
+        .unwrap();
+    let html = fs::read_to_string(&satellite.path).unwrap();
+    assert!(satellite.include_satellite);
+    assert!(html.contains("data-map-in"));
+    assert!(html.contains("data-target=\"mapPoints-1-point-1\""));
+    assert!(html.contains("<tr id=\"mapPoints-1-point-1\""));
+    assert!(html.contains("cx=\"512.000\""));
+    assert!(html.contains("script-src 'nonce-"));
+    if let Ok(root) = std::env::var("CULTIVATOR_REPORT_REVIEW_DIR") {
+        let root = std::path::PathBuf::from(root);
+        fs::create_dir_all(root.join("maps")).unwrap();
+        fs::write(root.join("coordinate-report.html"), &text).unwrap();
+        fs::write(root.join("satellite-report.html"), &html).unwrap();
+        for entry in fs::read_dir(
+            std::path::Path::new(&satellite.path)
+                .parent()
+                .unwrap()
+                .join("maps"),
+        )
+        .unwrap()
+        {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), root.join("maps").join(entry.file_name())).unwrap();
+        }
+    }
+    assert_eq!(html.matches("<img src=\"maps/").count(), 2);
+    assert!(!html.contains("https://services.arcgisonline.com"));
+    let image_path = std::path::Path::new(&satellite.path)
+        .parent()
+        .unwrap()
+        .join("maps");
+    assert_eq!(fs::read_dir(image_path).unwrap().count(), 1);
+    options.satellite_maps[0].snapshot_sha256 = "changed".into();
+    assert!(generate_case_report(database.clone(), options.clone())
+        .await
+        .err()
+        .unwrap()
+        .contains("changed"));
+    options.satellite_maps.clear();
+    assert!(generate_case_report(database.clone(), options.clone())
+        .await
+        .err()
+        .unwrap()
+        .contains("missing"));
+    for (id, section) in [
+        ("map-selection", ReportSection::MapPoints),
+        ("drone-selection", ReportSection::DronePoints),
+    ] {
+        use sha2::{Digest, Sha256};
+        let raw: String = sqlx::query_scalar("SELECT payload FROM map_point_selections WHERE id=?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        options.interactive_maps.push(types::InteractiveReportMap {
+            section,
+            selection_digests: vec![types::MapSelectionDigest {
+                id: id.into(),
+                sha256: format!("{:x}", Sha256::digest(raw.as_bytes())),
+            }],
+            html: "<!doctype html><html><body>MapLibre viewer fixture</body></html>".into(),
+        });
+    }
+    let interactive = generate_case_report(database.clone(), options.clone())
+        .await
+        .unwrap();
+    assert_eq!(interactive.map_viewer.as_deref(), Some("maplibre"));
+    let html = fs::read_to_string(&interactive.path).unwrap();
+    assert_eq!(html.matches("<iframe").count(), 2);
+    assert!(html.contains("sandbox=\"allow-scripts\""));
+    assert!(!html.contains("<svg"));
+    assert_eq!(
+        interactive
+            .counts
+            .iter()
+            .map(|count| count.rows)
+            .sum::<u64>(),
+        2
+    );
+    if let Ok(root) = std::env::var("CULTIVATOR_REPORT_REVIEW_DIR") {
+        fs::write(
+            std::path::Path::new(&root).join("maplibre-report.html"),
+            html,
+        )
+        .unwrap();
+    }
+    options.interactive_maps[0].selection_digests[0].sha256 = "stale".into();
+    assert!(generate_case_report(database.clone(), options)
+        .await
+        .err()
+        .unwrap()
+        .contains("changed"));
+    sqlx::query("DELETE FROM map_point_selections")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&report.path)
+        .unwrap()
+        .contains("Selection drone-selection"));
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -204,7 +380,7 @@ async fn respects_section_choices_and_handles_empty_cases_without_plugin_tables(
     let report = generate_case_report(database.clone(), options.clone())
         .await
         .unwrap();
-    let html = fs::read_to_string(report.path).unwrap();
+    let html = fs::read_to_string(&report.path).unwrap();
     assert!(!html.contains("id=\"artifacts\""));
     assert!(!html.contains("stored-image-hash"));
     sqlx::raw_sql("DROP TABLE plugin_logs; DROP TABLE media_gallery_items; DROP TABLE plugin_results; DROP TABLE plugin_jobs;").execute(&pool).await.unwrap();
@@ -222,7 +398,7 @@ async fn respects_section_choices_and_handles_empty_cases_without_plugin_tables(
     options.sections = vec![ReportSection::Media];
     let report = generate_case_report(database, options).await.unwrap();
     // Classified media is reported even when it can no longer be linked to a datasource.
-    assert!(fs::read_to_string(report.path)
+    assert!(fs::read_to_string(&report.path)
         .unwrap()
         .contains("Not linked to a datasource"));
     assert_eq!(report.media_files, 1);

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Download, Layers, LocateFixed, LoaderCircle, PanelLeft, PanelRight, Plug, RefreshCw, X } from "lucide-react";
+import { Layers, LocateFixed, LoaderCircle, PanelLeft, PanelRight, Plug, RefreshCw, X } from "lucide-react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -13,6 +13,9 @@ import { useMapLayers } from "../hooks/useMapLayers";
 import { featureAtSourceIndex, LAYER_COLORS } from "../lib/mapFeatures";
 import { filterMapDates, type MapDateFilter } from "../lib/dateFilter";
 import type { FeatureSelection, VisibleMapLayer } from "../types";
+import { reportPointLayers } from "../lib/reportPoints";
+import { useSavedPoints } from "../hooks/useSavedPoints";
+import { SavedPointControls } from "../components/SavedPointControls";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 
 export function MapPage({ active = true }: { active?: boolean }) {
@@ -35,15 +38,15 @@ export function MapWorkspace({ caseRecord, active: tabActive = true }: { caseRec
   const [status, setStatus] = useState("Loading map…");
   const [layersOpen, setLayersOpen] = useState(true);
   const [featuresOpen, setFeaturesOpen] = useState(true);
-  const [exporting, setExporting] = useState(false);
-  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const saved = useSavedPoints(caseRecord.databasePath, "map", active);
   const layersPanel = useRef<PanelImperativeHandle | null>(null);
   const featuresPanel = useRef<PanelImperativeHandle | null>(null);
   const map = useRef<MapHandle>(null);
   const loadedLayers = useMemo<VisibleMapLayer[]>(() => layers.flatMap((layer, index) => visible.includes(layer.id) && data[layer.id]
     ? [{ ...layer, ...data[layer.id], color: LAYER_COLORS[index % LAYER_COLORS.length] }] : []), [layers, visible, data]);
-  const dateView = useMemo(() => filterMapDates(loadedLayers, dates, timeZone), [loadedLayers, dates, timeZone]);
-  const shown = dateView.layers;
+  const pointLayers = useMemo(() => reportPointLayers(loadedLayers), [loadedLayers]);
+  const dateView = useMemo(() => filterMapDates(pointLayers, dates, timeZone), [pointLayers, dates, timeZone]);
+  const shown = saved.snapshot?.layers ?? dateView.layers;
   const inspected = shown.find((layer) => layer.id === selected?.layerId) ?? shown.find((layer) => layer.id === inspectId) ?? shown[0];
   const selection = selected && shown.some((layer) => layer.id === selected.layerId && featureAtSourceIndex(layer, selected.index)) ? selected : null;
   const filtered = layers.filter((layer) => `${layer.label} ${layer.filePath}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
@@ -51,27 +54,12 @@ export function MapWorkspace({ caseRecord, active: tabActive = true }: { caseRec
     setSelected(value);
     featuresPanel.current?.expand();
   }
-  async function exportHtml() {
-    setExporting(true);
-    setExportMessage(null);
-    try {
-      const { exportMapHtml } = await import("../export/exportMapHtml");
-      const destination = await exportMapHtml(caseRecord.databasePath, {
-        title: `${caseRecord.name} — Map`, layers: shown, dates, basemap, timeZone,
-      });
-      if (destination) setExportMessage(`Saved HTML map: ${destination}`);
-    } catch (caught) {
-      setExportMessage(`HTML export failed: ${String(caught)}`);
-    } finally { setExporting(false); }
-  }
   return <div className="flex h-full min-h-0 min-w-0 flex-col bg-background text-xs">
     <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1" aria-label="Map actions">
       <Button size="icon" variant="ghost" className="size-7" aria-label="Refresh map layers" disabled={refreshing} onClick={() => void refresh()}>
         <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /></Button>
       <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs"><Link to="/plugins"><Plug className="size-3.5" />Run plugin</Link></Button>
       <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!shown.length} onClick={() => map.current?.fitAll()}><LocateFixed className="size-3.5" />Fit visible layers</Button>
-      <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!dateView.matched || loading || exporting}
-        onClick={() => void exportHtml()}>{exporting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}Export HTML</Button>
       <Button size="sm" variant={layersOpen ? "secondary" : "ghost"} className="h-7 px-2 text-xs"
         aria-label="Toggle layers sidebar" aria-expanded={layersOpen} aria-controls="map-layers-sidebar"
         onClick={() => layersOpen ? layersPanel.current?.collapse() : layersPanel.current?.expand()}><PanelLeft className="size-3.5" />Layers</Button>
@@ -83,8 +71,8 @@ export function MapWorkspace({ caseRecord, active: tabActive = true }: { caseRec
         onChange={(event) => setBasemap(event.target.value === "satellite" ? "satellite" : "streets")}>
         <option value="streets">Streets</option><option value="satellite">Satellite</option></select>
     </div>
-    <DateRangeFilter value={dates} onChange={setDates} error={dateView.error} timeZone={timeZone} />
-    {exportMessage && <p role="status" className="shrink-0 border-b px-2 py-1 text-muted-foreground select-text break-all">{exportMessage}</p>}
+    {!saved.selectedId && <DateRangeFilter value={dates} onChange={setDates} error={dateView.error} timeZone={timeZone} />}
+    <SavedPointControls saved={saved} current={{ layers: dateView.layers, dates, timeZone }} disabled={loading || !!dateView.error} />
     {error && <p role="alert" className="border-b bg-destructive/10 px-2 py-1 text-destructive">{error}</p>}
     <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
       <ResizablePanel id="map-sidebar" panelRef={layersPanel} collapsible collapsedSize="0px"
@@ -96,7 +84,7 @@ export function MapWorkspace({ caseRecord, active: tabActive = true }: { caseRec
         <div className="min-h-0 flex-1 overflow-auto">
           {!layers.length && <p className="p-2 text-muted-foreground">{refreshing ? "Loading layers…" : "Add a datasource containing KML, GPX, or GeoJSON files and run Map Files from Plugins."}</p>}
           {filtered.map((layer) => <div key={layer.id} className={`flex items-start gap-2 px-2 py-1.5 ${inspected?.id === layer.id ? "bg-accent/60" : ""}`}>
-            <input type="checkbox" className="checkbox checkbox-xs mt-0.5" checked={visible.includes(layer.id)} aria-label={`Show ${layer.label}`} onChange={(event) => {
+            <input type="checkbox" className="checkbox checkbox-xs mt-0.5" disabled={!!saved.selectedId} checked={visible.includes(layer.id)} aria-label={`Show ${layer.label}`} onChange={(event) => {
               const checked = event.target.checked;
               setVisible((current) => checked ? [...current, layer.id] : current.filter((id) => id !== layer.id));
               if (checked) { setInspectId(layer.id); setSelected(null); }
@@ -115,7 +103,7 @@ export function MapWorkspace({ caseRecord, active: tabActive = true }: { caseRec
       <ResizablePanel id="map-viewport" minSize="25%">
       <main className="relative h-full min-h-0 min-w-0 bg-muted" aria-label="General map workspace">
         <MapCanvas ref={map} layers={shown} basemap={basemap} selected={selection} onSelect={selectFeature} onStatus={setStatus} />
-        {dateView.active && !dateView.error && dateView.total > 0 && dateView.matched === 0 && <p role="status"
+        {!saved.selectedId && dateView.active && !dateView.error && dateView.total > 0 && dateView.matched === 0 && <p role="status"
           className="pointer-events-none absolute left-2 top-2 rounded-sm border bg-background/95 px-2 py-1">No features match this date range.</p>}
         {status && <div role="status" className="absolute bottom-8 left-2 max-w-sm rounded-sm border bg-background/95 px-2 py-1">{status}
           {!status.startsWith("Loading") && <button type="button" className="ml-2 underline" onClick={() => map.current?.retry()}>Retry basemap</button>}</div>}
@@ -143,7 +131,7 @@ export function MapWorkspace({ caseRecord, active: tabActive = true }: { caseRec
       </ResizablePanel>
     </ResizablePanelGroup>
     <div className="flex h-6 shrink-0 items-center border-t px-2 text-[10px] text-muted-foreground">
-      {shown.length} visible layers · {dateView.active ? `${dateView.matched.toLocaleString()} / ${dateView.total.toLocaleString()}` : dateView.total.toLocaleString()} features
+      {saved.selectedId ? "Saved selection ? " : ""}{shown.length} visible layers · {shown.reduce((sum,layer) => sum + layer.featureCount,0).toLocaleString()} features
       {dateView.active && dateView.undated > 0 && <span className="ml-2">{dateView.undated.toLocaleString()} without dates/times {dates.includeUndated ? "included" : "excluded"}</span>}
       <span className="ml-auto">WGS84 · longitude, latitude</span>
     </div>

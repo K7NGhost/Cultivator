@@ -96,7 +96,7 @@ export function FlightWorkspace({
                 records={route}
                 selected={selected}
                 onSelect={onSelect}
-                actualPointCount={metadata.routePointCount}
+                actualPointCount={route.length}
               />
             )}
             <div className="grid shrink-0 border-t md:grid-cols-2">

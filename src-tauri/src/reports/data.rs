@@ -86,7 +86,24 @@ pub async fn catalog(
 ) -> Result<ReportCatalog, String> {
     let media_classifications = super::media::classification_options(conn, &context).await?;
     let artifact_tags = super::artifacts::tag_options(conn, &context).await?;
+    let map_selections = super::points::catalog(conn, &context).await?;
     let sections = vec![
+        SectionCount {
+            section: ReportSection::MapPoints,
+            rows: map_selections
+                .iter()
+                .filter(|item| item.kind == "map")
+                .map(|item| item.points)
+                .sum(),
+        },
+        SectionCount {
+            section: ReportSection::DronePoints,
+            rows: map_selections
+                .iter()
+                .filter(|item| item.kind == "drone")
+                .map(|item| item.points)
+                .sum(),
+        },
         SectionCount {
             section: ReportSection::CaseInformation,
             rows: 1,
@@ -104,6 +121,7 @@ pub async fn catalog(
         },
     ];
     Ok(ReportCatalog {
+        map_selections,
         datasources: context.datasources,
         sections,
         media_classifications,

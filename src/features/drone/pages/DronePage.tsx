@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { hasGps } from "../lib/mapData";
+import { useSavedPoints } from "@/features/mapping/hooks/useSavedPoints";
+import { SavedPointControls } from "@/features/mapping/components/SavedPointControls";
+import { DateRangeFilter } from "@/features/mapping/components/DateRangeFilter";
+import { filterMapDates, type MapDateFilter } from "@/features/mapping/lib/dateFilter";
+import { useTimeZone } from "@/features/settings/timeZoneSettings";
+import type { VisibleMapLayer } from "@/features/mapping/types";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -52,6 +59,44 @@ function DroneWorkspace({ caseRecord, active: tabActive }: { caseRecord: CaseRec
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const flight = flights.find((item) => item.id === flightId);
+  const timeZone = useTimeZone();
+  const [dates, setDates] = useState<MapDateFilter>({ from: "", to: "", includeUndated: false });
+  const saved = useSavedPoints(caseRecord.databasePath, "drone", active);
+  const pointLayers = useMemo<VisibleMapLayer[]>(() => !detail || !flight ? [] : [{
+    id: flight.id, label: flight.label, filePath: detail.metadata.sourcePath, datasourceId: flight.datasourceId,
+    format: "drone", featureCount: detail.route.length, positionCount: detail.route.length, color: "#f97316", warnings: [],
+    collection: { type: "FeatureCollection", features: detail.route.flatMap(record => !hasGps(record) ? [] : [{
+      type: "Feature" as const, geometry: { type: "Point" as const, coordinates: [record.longitude, record.latitude] },
+      properties: { ...record, timestamp: record.gpsUtc, cultivatorPointKey: `${flight.id}:${record.id}`, sourceFeature: record.id },
+    }]) },
+  }], [detail, flight]);
+  const dateView = useMemo(() => filterMapDates(pointLayers, dates, timeZone), [pointLayers, dates, timeZone]);
+  const shownPoints = saved.snapshot?.layers ?? dateView.layers;
+  const shownRoute = shownPoints.flatMap(layer => layer.collection.features.map(feature => feature.properties as FlightRecord));
+  const shownIds = new Set(shownRoute.map(record => record.id));
+  useEffect(() => {
+    const savedFlight = saved.snapshot?.layers[0]?.id;
+    if (savedFlight && flights.some(item => item.id === savedFlight)) setFlightId(savedFlight);
+  }, [saved.snapshot, flights]);
+  async function fullPointSnapshot() {
+    const source = pointLayers[0];
+    if (!source || !detail) throw new Error("Open a flight first.");
+    const features: typeof source.collection.features = [];
+    for (let page = 0; ; page++) {
+      const batch = await droneTelemetryPage(caseRecord.databasePath, flightId, page, "", 500);
+      const points = batch.rows.flatMap(({telemetry:record}) => !hasGps(record) ? [] : [{
+        type: "Feature" as const, geometry: { type: "Point" as const, coordinates: [record.longitude,record.latitude] },
+        properties: { ...record, timestamp: record.gpsUtc, sourceFeature: record.id, cultivatorPointKey: `${flightId}:${record.id}` },
+      }]);
+      const matches = filterMapDates([{...source, collection:{type:"FeatureCollection",features:points}}], dates, timeZone);
+      if (matches.error) throw new Error(matches.error);
+      features.push(...matches.layers[0].collection.features);
+      if (features.length > 100_000) throw new Error("More than 100,000 points match. Narrow the date range.");
+      if ((page + 1) * batch.pageSize >= batch.total || !batch.rows.length) break;
+    }
+    return { layers: [{ ...source, featureCount: features.length, positionCount: features.length, collection: { type: "FeatureCollection" as const, features } }], dates, timeZone };
+  }
+
   const refresh = useCallback(async (showLoading = true) => {
     if (showLoading) {
       setLoading(true);
@@ -205,7 +250,7 @@ function DroneWorkspace({ caseRecord, active: tabActive }: { caseRecord: CaseRec
             aria-label="Select flight"
             className="select select-xs ml-auto w-64 rounded-sm border-border bg-background"
             value={flightId}
-            onChange={(e) => setFlightId(e.target.value)}
+            onChange={(e) => { saved.setSelectedId(""); setFlightId(e.target.value); }}
           >
             {flights.map((item) => (
               <option key={item.id} value={item.id}>
@@ -215,6 +260,9 @@ function DroneWorkspace({ caseRecord, active: tabActive }: { caseRecord: CaseRec
           </select>
         )}
       </div>
+      {!saved.selectedId && <DateRangeFilter value={dates} onChange={setDates} error={dateView.error} timeZone={timeZone} />}
+      <SavedPointControls saved={saved} current={{ layers: dateView.layers, dates, timeZone }} prepare={fullPointSnapshot} disabled={!detail || opening || !!dateView.error} />
+      {detail && detail.metadata.routePointCount > detail.route.length && !saved.selectedId && <p className="border-b px-2 py-1 text-muted-foreground">Flight preview is sampled. Saving checks every original telemetry record against this date range.</p>}
       {error && (
         <div
           role="alert"
@@ -252,7 +300,7 @@ function DroneWorkspace({ caseRecord, active: tabActive }: { caseRecord: CaseRec
                 <Button
                   key={item.id}
                   variant="ghost"
-                  onClick={() => setFlightId(item.id)}
+                  onClick={() => { saved.setSelectedId(""); setFlightId(item.id); }}
                   aria-pressed={item.id === flightId}
                   className={`h-auto w-full justify-start rounded-none px-2 py-2 text-left text-xs ${item.id === flightId ? "bg-accent text-accent-foreground" : ""}`}
                 >
@@ -281,11 +329,11 @@ function DroneWorkspace({ caseRecord, active: tabActive }: { caseRecord: CaseRec
               selected &&
               flight &&
               detail.metadata.id === flight.payload.metadata.id ? (
-              <FlightWorkspace
+              shownRoute.length ? <FlightWorkspace
                 key={flightId}
                 active={active}
-                detail={detail}
-                selected={selected}
+                detail={{ ...detail, route: shownRoute, samples: detail.samples.filter(record => shownIds.has(record.id)) }}
+                selected={shownRoute.find(record => record.id === selected.id) ?? shownRoute[0] ?? selected}
                 onSelect={select}
                 table={table}
                 query={query}
@@ -293,7 +341,7 @@ function DroneWorkspace({ caseRecord, active: tabActive }: { caseRecord: CaseRec
                 page={page}
                 onPage={setPage}
                 paging={paging}
-              />
+              /> : <p role="status" className="p-2 text-muted-foreground">No flight points match this range. Unknown GPS dates can be included using the missing dates option.</p>
             ) : (
               !error && (
                 <p className="p-2 text-muted-foreground">

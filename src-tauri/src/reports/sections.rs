@@ -33,6 +33,9 @@ pub async fn write_section<W: Write>(
             output.end_section(fields.len() as u64, 2)?;
             Ok(fields.len() as u64)
         }
+        ReportSection::MapPoints | ReportSection::DronePoints => {
+            super::points::write(conn, output, context, request, section, report_dir).await
+        }
         ReportSection::Artifacts => super::artifacts::write(conn, output, context, request).await,
         ReportSection::Media => {
             super::media::write(conn, output, context, request, report_dir).await

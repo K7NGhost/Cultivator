@@ -22,11 +22,17 @@ export function GenerateReportDialog({ caseRecord, catalog, busy, error, onClose
     ...(artifactTags.length ? ["artifacts" as const] : []),
     ...(mediaCategories.length ? ["media" as const] : []),
   ]);
+  const [mapSelectionIds, setMapSelectionIds] = useState(() => (catalog.mapSelections ?? []).map(item => item.id));
+  const [mapBasemap, setMapBasemap] = useState<"satellite" | "streets" | "offline" | "saved-satellite" | "saved-streets">("saved-satellite");
+  const includeSatellite = mapBasemap === "satellite" || mapBasemap === "saved-satellite";
+  const [includeMap, setIncludeMap] = useState(false);
+  const needsPoints = ["mapPoints", "dronePoints"].some(section => sections.includes(section as ReportSection) && !(catalog.mapSelections ?? []).some(item => mapSelectionIds.includes(item.id) && item.kind === (section === "mapPoints" ? "map" : "drone")));
   const [openAfter, setOpenAfter] = useState(true);
   const needsCategories = sections.includes("media") && !mediaCategories.length;
   const needsTags = sections.includes("artifacts") && !artifactTags.length;
-  const valid = !!title.trim() && sections.length > 0 && !needsCategories && !needsTags;
+  const valid = !!title.trim() && sections.length > 0 && !needsCategories && !needsTags && !needsPoints;
   const invalidReason = !title.trim() ? "Enter a report title." : !sections.length ? "Select at least one report section."
+    : needsPoints ? "Select a saved point selection for each included map section. Save a date range on the Map page first."
     : needsTags ? "Choose at least one artifact tag to export, or clear Tagged artifact records."
     : "Choose at least one media classification to export, or clear Classified media.";
 
@@ -40,6 +46,7 @@ export function GenerateReportDialog({ caseRecord, catalog, busy, error, onClose
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => {
         event.preventDefault();
         if (valid && !busy) void onGenerate({
+          mapSelectionIds, mapBasemap, includeMap: includeMap && (sections.includes("mapPoints") || sections.includes("dronePoints")), includeSatellite: includeMap && includeSatellite && (sections.includes("mapPoints") || sections.includes("dronePoints")),
           title: title.trim(), examiner: examiner.trim(), notes, sections,
           mediaCategories: sections.includes("media") ? mediaCategories : [],
           artifactTags: sections.includes("artifacts") ? artifactTags : [],
@@ -64,6 +71,9 @@ export function GenerateReportDialog({ caseRecord, catalog, busy, error, onClose
                   <span className="min-w-0 flex-1"><span className="font-medium">{section.label}</span><span className="mt-0.5 block text-[11px] text-muted-foreground">{section.description}</span></span>
                   <span className="shrink-0 text-[11px] text-muted-foreground">{count.toLocaleString()} {section.unit}</span>
                 </label>
+                {included && (section.id === "mapPoints" || section.id === "dronePoints") && <ChoiceList label={section.id === "mapPoints" ? "Map selections" : "Drone selections"} emptyText="Save a date range on the Map page first."
+                  options={(catalog.mapSelections ?? []).filter(item => item.kind === (section.id === "mapPoints" ? "map" : "drone")).map(item => ({ key: item.id, label: item.name, count: item.points }))}
+                  selected={mapSelectionIds.filter(id => (catalog.mapSelections ?? []).some(item => item.id === id && item.kind === (section.id === "mapPoints" ? "map" : "drone")))} onChange={next => setMapSelectionIds(current => [...current.filter(id => !(catalog.mapSelections ?? []).some(item => item.id === id && item.kind === (section.id === "mapPoints" ? "map" : "drone"))), ...next.filter(id => (catalog.mapSelections ?? []).some(item => item.id === id && item.kind === (section.id === "mapPoints" ? "map" : "drone")))])} />}
                 {included && section.id === "artifacts" && <ChoiceList label="Artifact tags to export" emptyText="No artifact rows are tagged yet. Tag rows on the Artifacts page to export them."
                   options={catalog.artifactTags.map((tag) => ({ key: tag.name, label: tag.name, count: tag.count }))}
                   selected={artifactTags} onChange={setArtifactTags} />}
@@ -73,9 +83,14 @@ export function GenerateReportDialog({ caseRecord, catalog, busy, error, onClose
               </div>;
             })}</div>
           </section>
+          {(sections.includes("mapPoints") || sections.includes("dronePoints")) && <label className="flex items-center gap-2"><Checkbox checked={includeMap} onCheckedChange={checked => setIncludeMap(checked === true)} />Include a map alongside point tables</label>}
+          {includeMap && (sections.includes("mapPoints") || sections.includes("dronePoints")) && <div className="space-y-1 pl-6">
+            <label className="flex items-center gap-2">Basemap<select aria-label="Report map basemap" className="select select-xs w-auto rounded-sm border-border bg-background" value={mapBasemap} onChange={event => setMapBasemap(event.target.value as typeof mapBasemap)}><option value="satellite">Satellite (online imagery)</option><option value="streets">Streets (online basemap)</option><option value="saved-satellite">Saved satellite basemap (offline)</option><option value="saved-streets">Saved street basemap (offline)</option><option value="offline">Points only (no basemap)</option></select></label>
+            <p className="text-[11px] text-muted-foreground">Saved basemaps capture the selected area during generation and work offline in the MapLibre viewer. Internet is needed to create them. You can zoom and pan within the saved coverage; additional areas or higher-resolution imagery are not included. Online basemaps load tiles while viewing. Points only displays evidence without a basemap.</p>
+          </div>}
           <label className="block space-y-1">Examiner notes<textarea className="textarea block min-h-20 w-full rounded-sm border-border bg-background p-2 text-xs" aria-label="Report notes" placeholder="Scope, observations, or examination notes to include…" value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={20000} /></label>
           <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={openAfter} onCheckedChange={(checked) => setOpenAfter(checked === true)} />Open report in browser when finished</label>
-          <p className="text-[11px] text-muted-foreground">Covers every datasource in the case. Saved in this case’s reports folder. Classified media is copied into the report’s media folder with a SHA-256 of each copy; other evidence files are referenced, not copied. Stored hashes are included as recorded.</p>
+          <p className="text-[11px] text-muted-foreground">Keep the report and its media/maps folders together when copying it. Covers every datasource in the case. Saved in this case’s reports folder. Classified media is copied into the report’s media folder with a SHA-256 of each copy; other evidence files are referenced, not copied. Stored hashes are included as recorded.</p>
         </fieldset>
         <div className="shrink-0 border-t px-4 py-2">
           {error && <p role="alert" className="mb-2 text-xs text-destructive">{error}</p>}

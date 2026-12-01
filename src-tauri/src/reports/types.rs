@@ -8,6 +8,8 @@ pub enum ReportSection {
     EvidenceSources,
     Artifacts,
     Media,
+    MapPoints,
+    DronePoints,
     /// Retired: kept so older saved report manifests still load.
     Timeline,
     /// Retired: kept so older saved report manifests still load.
@@ -17,7 +19,14 @@ pub enum ReportSection {
 impl ReportSection {
     /// Whether new reports can include this section.
     pub fn generated(self) -> bool {
-        matches!(self, Self::CaseInformation | Self::Artifacts | Self::Media)
+        matches!(
+            self,
+            Self::CaseInformation
+                | Self::Artifacts
+                | Self::Media
+                | Self::MapPoints
+                | Self::DronePoints
+        )
     }
     pub fn id(self) -> &'static str {
         match self {
@@ -25,6 +34,8 @@ impl ReportSection {
             Self::EvidenceSources => "evidenceSources",
             Self::Artifacts => "artifacts",
             Self::Media => "media",
+            Self::MapPoints => "mapPoints",
+            Self::DronePoints => "dronePoints",
             Self::Timeline => "timeline",
             Self::ProcessingLog => "processingLog",
         }
@@ -35,6 +46,8 @@ impl ReportSection {
             Self::EvidenceSources => "Evidence sources",
             Self::Artifacts => "Tagged artifact records",
             Self::Media => "Classified media",
+            Self::MapPoints => "Saved map points",
+            Self::DronePoints => "Saved drone points",
             Self::Timeline => "Timeline events",
             Self::ProcessingLog => "Processing history and logs",
         }
@@ -57,6 +70,16 @@ pub struct ReportRequest {
     /// Artifact row tag names whose tagged rows are exported.
     #[serde(default)]
     pub artifact_tags: Vec<String>,
+    #[serde(default)]
+    pub map_selection_ids: Vec<String>,
+    #[serde(default)]
+    pub include_map: bool,
+    #[serde(default)]
+    pub include_satellite: bool,
+    #[serde(default)]
+    pub satellite_maps: Vec<SatelliteMapImage>,
+    #[serde(default)]
+    pub interactive_maps: Vec<InteractiveReportMap>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -72,6 +95,14 @@ pub struct ReportRecord {
     pub media_categories: Vec<i64>,
     #[serde(default)]
     pub artifact_tags: Vec<String>,
+    #[serde(default)]
+    pub map_selection_ids: Vec<String>,
+    #[serde(default)]
+    pub include_map: bool,
+    #[serde(default)]
+    pub include_satellite: bool,
+    #[serde(default)]
+    pub map_viewer: Option<String>,
     /// Media files copied into the report's media folder.
     #[serde(default)]
     pub media_files: u64,
@@ -91,6 +122,7 @@ pub struct SectionCount {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportCatalog {
+    pub map_selections: Vec<MapSelectionOption>,
     pub datasources: Vec<ReportDatasource>,
     pub sections: Vec<SectionCount>,
     pub media_classifications: Vec<MediaClassificationOption>,
@@ -137,4 +169,38 @@ pub struct ReportCase {
 pub struct ReportLibrary {
     pub reports: Vec<ReportRecord>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapSelectionOption {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub points: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SatelliteMapImage {
+    pub selection_id: String,
+    pub layer_id: String,
+    pub snapshot_sha256: String,
+    pub captured_at: String,
+    pub png: Vec<u8>,
+    #[serde(default)]
+    pub bounds: Option<[f64; 4]>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractiveReportMap {
+    pub section: ReportSection,
+    pub selection_digests: Vec<MapSelectionDigest>,
+    pub html: String,
+}
+#[derive(Clone, Deserialize, Serialize)]
+pub struct MapSelectionDigest {
+    pub id: String,
+    pub sha256: String,
 }
