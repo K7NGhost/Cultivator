@@ -1,3 +1,5 @@
+import { OpenInFileTree } from "@/features/files/components/OpenInFileTree";
+import { sourceFileLocations } from "@/features/files/services/sourceFileLocation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AutoSizer } from "react-virtualized";
@@ -1040,6 +1042,7 @@ export function SearchPage() {
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {selectedMatch && <OpenInFileTree targets={sourceFileLocations(undefined, selectedMatch.path)} />}
                 <Button
                   type="button"
                   variant="ghost"

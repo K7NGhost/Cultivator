@@ -22,21 +22,25 @@ use std::{
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
-mod jobs;
+mod artifact_view;
+mod chat;
+mod drone;
 mod evidence;
 mod file_view_scan;
-mod drone;
+mod indexing;
+mod jobs;
 mod mapping;
-mod reports;
-mod artifact_view;
+mod mcp;
 mod plugins;
 pub mod preview;
+mod reports;
 mod scripting;
 #[path = "tauri/commands.rs"]
 mod tauri_commands;
 pub mod thumbnails;
+mod zip_browser;
 
 const MAX_TREE_DEPTH: usize = 12;
 const MAX_DIRECTORY_CHILDREN: usize = 500;
@@ -129,6 +133,8 @@ struct DirectoryTreeNode {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DirectoryEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_path: Option<String>,
     id: String,
     name: String,
     path: String,
@@ -510,6 +516,9 @@ async fn list_directory_entries(path: String) -> Result<Vec<DirectoryEntry>, Str
 
 fn list_directory_entries_impl(path: String) -> Result<Vec<DirectoryEntry>, String> {
     let directory = PathBuf::from(path);
+    if zip_browser::is_zip(&directory) || zip_browser::is_virtual(&directory) {
+        return Ok(zip_browser::page(&directory, 0, MAX_LIST_ENTRIES)?.entries);
+    }
 
     if !directory.is_dir() && evidence::indexed_metadata(&directory)?.is_none() {
         return Err("Selected tree item is not a directory.".to_string());
@@ -531,7 +540,7 @@ fn describe_paths_impl(paths: Vec<String>) -> Result<Vec<DirectoryEntry>, String
     for path in paths {
         let path = PathBuf::from(path);
 
-        if !path.exists() && evidence::indexed_metadata(&path)?.is_none() {
+        if !path.exists() && !zip_browser::is_virtual(&path) && evidence::indexed_metadata(&path)?.is_none() {
             continue;
         }
 
@@ -556,11 +565,16 @@ async fn list_file_view_entries_page(
 }
 
 #[tauri::command]
-async fn build_file_view_index(roots: Vec<String>, request_id: Option<String>) -> Result<FileViewIndex, String> {
+async fn build_file_view_index(
+    roots: Vec<String>,
+    request_id: Option<String>,
+) -> Result<FileViewIndex, String> {
     let scan = file_view_scan::Scan::start(request_id)?;
-    tokio::task::spawn_blocking(move || build_file_view_index_with_cancellation(roots, &|| scan.cancelled()))
-        .await
-        .map_err(|error| format!("Failed to join file view index task: {error}"))?
+    tokio::task::spawn_blocking(move || {
+        build_file_view_index_with_cancellation(roots, &|| scan.cancelled())
+    })
+    .await
+    .map_err(|error| format!("Failed to join file view index task: {error}"))?
 }
 
 #[tauri::command]
@@ -578,9 +592,13 @@ async fn prepare_python_runtime(
 }
 
 #[tauri::command]
-async fn plugin_model_settings(app_handle: tauri::AppHandle) -> Result<scripting::models::ModelSettings, String> {
+async fn plugin_model_settings(
+    app_handle: tauri::AppHandle,
+) -> Result<scripting::models::ModelSettings, String> {
     let root = plugins::python_runtime_directory(&app_handle)?.join("models");
-    tauri::async_runtime::spawn_blocking(move || scripting::models::status(&root)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || scripting::models::status(&root))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1351,7 +1369,9 @@ fn run_grep_search(
 
     if indexed {
         evidence::visit_files(&root, |path| {
-            if cancelled.load(Ordering::Relaxed) { return Err("Search cancelled".into()); }
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("Search cancelled".into());
+            }
             evidence::ensure_local(path, &cancelled)?;
             Ok(())
         })?;
@@ -1780,8 +1800,11 @@ async fn read_sqlite_table_rows(
 
 async fn open_readonly_sqlite_database(path: &str) -> Result<SqlitePool, String> {
     let owned = path.to_string();
-    tokio::task::spawn_blocking(move || evidence::ensure_family(Path::new(&owned), &AtomicBool::new(false)))
-        .await.map_err(|e| e.to_string())??;
+    tokio::task::spawn_blocking(move || {
+        evidence::ensure_family(Path::new(&owned), &AtomicBool::new(false))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let path = PathBuf::from(path);
 
     if !path.is_file() {
@@ -1890,12 +1913,31 @@ fn sqlite_cell_to_json_value(
 fn build_tree_node(path: &Path, depth: usize) -> Result<DirectoryTreeNode, String> {
     if let Some(metadata) = evidence::indexed_metadata(path)? {
         let entries = evidence::indexed_entries(path, false)?.unwrap_or_default();
-        let children = if depth < MAX_TREE_DEPTH && metadata.metadata.kind == inodex::filesystem::FileKind::Directory {
-            Some(entries.iter().take(MAX_DIRECTORY_CHILDREN).filter_map(|entry| build_tree_node(entry.local_path.as_ref()?, depth + 1).ok()).collect())
-        } else { None };
-        return Ok(DirectoryTreeNode { id: path.to_string_lossy().into_owned(), name: display_name(path),
-            path: path.to_string_lossy().into_owned(), kind: if metadata.metadata.kind == inodex::filesystem::FileKind::Directory { EntryKind::Directory } else { EntryKind::File },
-            files: entries.len(), children });
+        let children = if depth < MAX_TREE_DEPTH
+            && metadata.metadata.kind == inodex::filesystem::FileKind::Directory
+        {
+            Some(
+                entries
+                    .iter()
+                    .take(MAX_DIRECTORY_CHILDREN)
+                    .filter_map(|entry| build_tree_node(entry.local_path.as_ref()?, depth + 1).ok())
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        return Ok(DirectoryTreeNode {
+            id: path.to_string_lossy().into_owned(),
+            name: display_name(path),
+            path: path.to_string_lossy().into_owned(),
+            kind: if metadata.metadata.kind == inodex::filesystem::FileKind::Directory {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            },
+            files: entries.len(),
+            children,
+        });
     }
     let metadata = fs::metadata(path)
         .map_err(|error| format!("Failed to read path metadata '{}': {error}", path.display()))?;
@@ -1940,7 +1982,11 @@ fn build_tree_node(path: &Path, depth: usize) -> Result<DirectoryTreeNode, Strin
 
 fn list_immediate_entries(path: &Path) -> Result<Vec<DirectoryEntry>, String> {
     if let Some(entries) = evidence::indexed_entries(path, false)? {
-        let mut entries = entries.into_iter().take(MAX_LIST_ENTRIES).filter_map(|entry| build_directory_entry(entry.local_path.as_ref()?).ok()).collect::<Vec<_>>();
+        let mut entries = entries
+            .into_iter()
+            .take(MAX_LIST_ENTRIES)
+            .filter_map(|entry| build_directory_entry(entry.local_path.as_ref()?).ok())
+            .collect::<Vec<_>>();
         sort_directory_entries(&mut entries);
         return Ok(entries);
     }
@@ -1971,11 +2017,20 @@ fn list_file_view_entries_page_impl(
 
         if let Some(files) = evidence::indexed_entries(&root, true)? {
             for file in files {
-                if file.metadata.kind != inodex::filesystem::FileKind::File { continue; }
+                if file.metadata.kind != inodex::filesystem::FileKind::File {
+                    continue;
+                }
                 let path = file.local_path.as_ref().unwrap();
-                if !seen_paths.insert(path.clone()) || !file_matches_view(path, file.metadata.size, view_id) { continue; }
-                let index = total_count; total_count += 1;
-                if index >= offset && entries.len() < limit { entries.push(build_directory_entry(path)?); }
+                if !seen_paths.insert(path.clone())
+                    || !file_matches_view(path, file.metadata.size, view_id)
+                {
+                    continue;
+                }
+                let index = total_count;
+                total_count += 1;
+                if index >= offset && entries.len() < limit {
+                    entries.push(build_directory_entry(path)?);
+                }
             }
             continue;
         }
@@ -2040,8 +2095,17 @@ fn build_file_view_index_impl(roots: Vec<String>) -> Result<FileViewIndex, Strin
     build_file_view_index_with_cancellation(roots, &|| false)
 }
 
-fn build_file_view_index_with_cancellation(roots: Vec<String>, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<FileViewIndex, String> {
-    let checkpoint = || if cancelled() { Err("File View indexing cancelled.".to_string()) } else { Ok(()) };
+fn build_file_view_index_with_cancellation(
+    roots: Vec<String>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<FileViewIndex, String> {
+    let checkpoint = || {
+        if cancelled() {
+            Err("File View indexing cancelled.".to_string())
+        } else {
+            Ok(())
+        }
+    };
     checkpoint()?;
     let mut view_entries = file_view_index_template();
     let mut view_counts = file_view_count_template();
@@ -2054,13 +2118,21 @@ fn build_file_view_index_with_cancellation(roots: Vec<String>, cancelled: &(dyn 
         if let Some(files) = evidence::indexed_entries(&root, true)? {
             for file in files {
                 checkpoint()?;
-                if file.metadata.kind != inodex::filesystem::FileKind::File { continue; }
+                if file.metadata.kind != inodex::filesystem::FileKind::File {
+                    continue;
+                }
                 let path = file.local_path.as_ref().unwrap();
-                if !seen_paths.insert(path.clone()) { continue; }
+                if !seen_paths.insert(path.clone()) {
+                    continue;
+                }
                 for view_id in matching_file_view_ids(path, file.metadata.size) {
-                    if let Some(count) = view_counts.get_mut(view_id) { *count += 1; }
+                    if let Some(count) = view_counts.get_mut(view_id) {
+                        *count += 1;
+                    }
                     if let Some(entries) = view_entries.get_mut(view_id) {
-                        if entries.len() < MAX_FILE_VIEW_ENTRIES { entries.push(build_directory_entry(path)?); }
+                        if entries.len() < MAX_FILE_VIEW_ENTRIES {
+                            entries.push(build_directory_entry(path)?);
+                        }
                     }
                 }
             }
@@ -2277,13 +2349,36 @@ fn looks_like_deleted_file(path: &Path) -> bool {
 }
 
 fn build_directory_entry(path: &Path) -> Result<DirectoryEntry, String> {
+    if let Some(entry) = zip_browser::describe(path)? { return Ok(entry); }
     if let Some(file) = evidence::indexed_metadata(path)? {
         let directory = file.metadata.kind == inodex::filesystem::FileKind::Directory;
-        return Ok(DirectoryEntry { id: path.to_string_lossy().into_owned(), name: display_name(path),
-            path: path.to_string_lossy().into_owned(), kind: if directory { EntryKind::Directory } else { EntryKind::File },
+        return Ok(DirectoryEntry {
+            display_path: None,
+            id: path.to_string_lossy().into_owned(),
+            name: display_name(path),
+            path: path.to_string_lossy().into_owned(),
+            kind: if directory {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            },
             size: (!directory).then_some(file.metadata.size),
-            modified_ms: file.metadata.times.modified.filter(|t| t.seconds >= 0).map(|t| t.seconds as u128 * 1000 + t.nanos as u128 / 1_000_000),
-            child_count: if directory { Some(evidence::indexed_entries(path, false)?.unwrap_or_default().len()) } else { None } });
+            modified_ms: file
+                .metadata
+                .times
+                .modified
+                .filter(|t| t.seconds >= 0)
+                .map(|t| t.seconds as u128 * 1000 + t.nanos as u128 / 1_000_000),
+            child_count: if directory {
+                Some(
+                    evidence::indexed_entries(path, false)?
+                        .unwrap_or_default()
+                        .len(),
+                )
+            } else {
+                None
+            },
+        });
     }
     let metadata = fs::metadata(path)
         .map_err(|error| format!("Failed to read path metadata '{}': {error}", path.display()))?;
@@ -2295,6 +2390,7 @@ fn build_directory_entry(path: &Path) -> Result<DirectoryEntry, String> {
         .map(|duration| duration.as_millis());
 
     Ok(DirectoryEntry {
+        display_path: None,
         id: path.to_string_lossy().to_string(),
         name: display_name(path),
         path: path.to_string_lossy().to_string(),
@@ -2460,6 +2556,12 @@ pub fn run() {
         .manage(jobs::JobManager::new())
         .setup(|app| {
             let handle = app.handle().clone();
+            zip_browser::initialize(handle.path().app_cache_dir()?.join("zip-browser"));
+            let mcp_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                mcp_handle.state::<mcp::Service>().initialize(&mcp_handle).await;
+            });
+            indexing::vectors::initialize(plugins::python_runtime_directory(&handle)?);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = plugins::initialize_job_manager(&handle).await {
                     eprintln!("Plugin scheduler recovery failed: {error}");
@@ -2471,7 +2573,28 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(SearchRegistry::default())
+        .manage(mcp::Service::default())
         .invoke_handler(tauri::generate_handler![
+            zip_browser::zip_directory_page,
+            mcp::mcp_status,
+            mcp::mcp_start,
+            mcp::mcp_stop,
+            mcp::mcp_save_settings,
+            indexing::configure_case_indexer,
+            indexing::case_indexer_status,
+            indexing::request_case_index,
+            indexing::case_indexer_activity,
+            indexing::search::search_case_index,
+            indexing::vectors::search_case_vectors,
+            indexing::vectors::vector_index_status,
+            indexing::images::image_vector_status,
+            indexing::images::index_case_images,
+            indexing::images::cancel_image_index,
+            chat::ask_case_chat,
+            chat::cancel_case_chat,
+            chat::images::case_chat_image_source,
+            chat::store::case_chat_history,
+            chat::store::delete_case_chat,
             evidence::import_evidence,
             evidence::ensure_evidence_file,
             evidence::cancel_evidence_import,
@@ -2519,6 +2642,7 @@ pub fn run() {
             artifact_view::list_artifact_summaries,
             artifact_view::artifact_view_page,
             artifact_view::artifact_payload_page,
+            artifact_view::source_metadata::artifact_source_metadata,
             artifact_view::artifact_row_sources,
             artifact_view::tags::artifact_row_tags,
             artifact_view::tags::tagged_artifact_catalog,

@@ -15,6 +15,7 @@ use std::{
 use zip::ZipArchive;
 
 mod timestamps;
+pub(crate) use timestamps::zip_modified_time;
 mod zip_extraction;
 use timestamps::{restore_directory_times, tar_modified_time};
 use zip_extraction::extract_zip_archive;

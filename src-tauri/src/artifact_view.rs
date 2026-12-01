@@ -11,6 +11,8 @@ use std::{
 };
 use tauri::Emitter;
 
+mod filters;
+pub(crate) mod source_metadata;
 pub mod tags;
 
 static VIEW_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -220,6 +222,10 @@ pub struct Column {
 #[serde(rename_all = "camelCase")]
 pub struct ViewRequest {
     #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub column_filters: Vec<filters::ColumnFilter>,
+    #[serde(default)]
     pub tagged_only: bool,
     #[serde(default)]
     pub request_id: Option<String>,
@@ -248,6 +254,7 @@ pub struct Page {
     pub name: String,
     pub rows: Vec<ViewRow>,
     pub total: i64,
+    pub unfiltered_total: i64,
     pub total_occurrences: i64,
     pub offset: u64,
     pub next_offset: u64,
@@ -289,6 +296,8 @@ async fn cache(database: &str) -> Result<SqlitePool, String> {
       CREATE TABLE IF NOT EXISTS view_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS view_rows(row_key TEXT PRIMARY KEY,ordinal INTEGER NOT NULL,values_json TEXT NOT NULL,source_index INTEGER NOT NULL,occurrences INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS view_rows_ordinal ON view_rows(ordinal);
+      CREATE TABLE IF NOT EXISTS view_matches(row_key TEXT PRIMARY KEY,ordinal INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS view_matches_ordinal ON view_matches(ordinal);
       CREATE TABLE IF NOT EXISTS view_sources(row_key TEXT NOT NULL,source_index INTEGER NOT NULL,occurrences INTEGER NOT NULL,PRIMARY KEY(row_key,source_index));
       CREATE TABLE IF NOT EXISTS view_occurrences(row_key TEXT NOT NULL,artifact_id TEXT NOT NULL,entry_index INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(row_key,artifact_id,entry_index));").execute(&pool).await.map_err(|e|e.to_string())?;
     Ok(pool)
@@ -809,6 +818,7 @@ async fn preview_page(
         name: name.to_string(),
         rows,
         total: count,
+        unfiltered_total: count,
         total_occurrences: 0,
         offset: 0,
         next_offset: count as u64,
@@ -842,7 +852,7 @@ fn shorten(values: &mut Value) -> bool {
     shortened
 }
 
-async fn page(cache: &SqlitePool, request: &ViewRequest) -> Result<Page, String> {
+async fn page(cache: &SqlitePool, request: &ViewRequest, generation: u64) -> Result<Page, String> {
     let state = sqlx::query("SELECT key,value FROM view_state")
         .fetch_all(cache)
         .await
@@ -858,6 +868,24 @@ async fn page(cache: &SqlitePool, request: &ViewRequest) -> Result<Page, String>
         .get("unique")
         .and_then(|value| value.parse().ok())
         .ok_or("Missing artifact row count")?;
+    let filtered = filters::ensure(
+        cache,
+        request,
+        &columns,
+        state.get("key").map(String::as_str).unwrap_or_default(),
+        generation,
+    )
+    .await?;
+    let from = if filtered.is_some() {
+        "FROM view_matches m JOIN view_rows r ON r.row_key=m.row_key"
+    } else {
+        "FROM view_rows r"
+    };
+    let ordinal = if filtered.is_some() {
+        "m.ordinal"
+    } else {
+        "r.ordinal"
+    };
     let direction = if request.descending { "DESC" } else { "ASC" };
     let sort = request
         .sort_key
@@ -865,9 +893,9 @@ async fn page(cache: &SqlitePool, request: &ViewRequest) -> Result<Page, String>
         .filter(|key| columns.iter().any(|column| &column.key == *key));
     let path = sort.map(|key| format!("$.{}", serde_json::to_string(key).unwrap()));
     let sql = if sort.is_some() {
-        format!("SELECT row_key FROM view_rows ORDER BY (json_extract(values_json,?1) IS NULL OR json_extract(values_json,?1)=''),json_extract(values_json,?1) COLLATE artifact_natural {direction},ordinal LIMIT ?2 OFFSET ?3")
+        format!("SELECT r.row_key {from} ORDER BY (json_extract(r.values_json,?1) IS NULL OR json_extract(r.values_json,?1)=''),json_extract(r.values_json,?1) COLLATE artifact_natural {direction},{ordinal} LIMIT ?2 OFFSET ?3")
     } else {
-        "SELECT row_key FROM view_rows ORDER BY ordinal LIMIT ?2 OFFSET ?3".into()
+        format!("SELECT r.row_key {from} ORDER BY {ordinal} LIMIT ?2 OFFSET ?3")
     };
     let keys = sqlx::query_scalar::<_, String>(&sql)
         .bind(path.as_deref())
@@ -906,8 +934,12 @@ async fn page(cache: &SqlitePool, request: &ViewRequest) -> Result<Page, String>
         view_key: state.get("key").cloned().unwrap_or_default(),
         columns,
         name: state.get("name").cloned().unwrap_or_default(),
-        total,
-        total_occurrences: state.get("total").and_then(|v| v.parse().ok()).unwrap_or(0),
+        total: filtered.map_or(total, |counts| counts.0),
+        unfiltered_total: total,
+        total_occurrences: filtered.map_or_else(
+            || state.get("total").and_then(|v| v.parse().ok()).unwrap_or(0),
+            |counts| counts.1,
+        ),
         offset: request.offset,
         next_offset: request.offset + rows.len() as u64,
         rows,
@@ -924,6 +956,7 @@ pub async fn artifact_view_page(
     if request.artifact_ids.is_empty() || request.artifact_ids.len() > 100_000 {
         return Err("Select a valid artifact group.".into());
     }
+    filters::validate(&request)?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let notify = request.request_id.as_ref().map(|request_id| {
         let request_id = request_id.clone();
@@ -987,7 +1020,7 @@ async fn view_page_inner(
                 &request,
                 &key,
                 generation,
-                if request.tagged_only {
+                if request.tagged_only || filters::active(&request) {
                     None
                 } else {
                     notify.as_deref()
@@ -996,7 +1029,7 @@ async fn view_page_inner(
             .await?;
         }
         current(generation)?;
-        page(&cache, &request).await
+        page(&cache, &request, generation).await
     }
     .await;
     // Drain rollback and SQLite workers before another selection can open the

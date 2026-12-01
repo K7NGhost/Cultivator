@@ -43,7 +43,7 @@ export function FilePreviewViewer({
           <div className="flex min-w-0 items-center gap-2 text-xs">
             <span className="font-medium">Preview:</span>
             <span className="truncate text-muted-foreground">
-              {selectedEntry?.path ?? "No file selected"}
+              {selectedEntry?.displayPath ?? selectedEntry?.path ?? "No file selected"}
             </span>
           </div>
           <TabsList

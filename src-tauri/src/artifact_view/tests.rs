@@ -1,4 +1,6 @@
 use super::*;
+#[path = "filter_tests.rs"]
+mod filter_tests;
 
 async fn fixture() -> (tempfile::TempDir, SqlitePool, SqlitePool, String) {
     let folder = tempfile::tempdir().unwrap();
@@ -32,6 +34,8 @@ fn table(rows: Value) -> Value {
 }
 fn request(ids: &[&str]) -> ViewRequest {
     ViewRequest {
+        query: String::new(),
+        column_filters: vec![],
         tagged_only: false,
         request_id: None,
         artifact_ids: ids.iter().map(|id| id.to_string()).collect(),
@@ -42,6 +46,9 @@ fn request(ids: &[&str]) -> ViewRequest {
         descending: false,
         model_columns: vec![],
     }
+}
+async fn page(cache: &SqlitePool, request: &ViewRequest) -> Result<Page, String> {
+    super::page(cache, request, GENERATION.load(Ordering::Relaxed)).await
 }
 async fn build(source: &SqlitePool, cache: &SqlitePool, request: &ViewRequest) {
     build_view(

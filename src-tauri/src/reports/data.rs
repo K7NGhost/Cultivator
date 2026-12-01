@@ -84,33 +84,29 @@ pub async fn catalog(
     conn: &mut SqliteConnection,
     context: Context,
 ) -> Result<ReportCatalog, String> {
-    let ids: Vec<_> = context
-        .datasources
-        .iter()
-        .map(|source| source.id.clone())
-        .collect();
-    let mut sections = vec![
+    let media_classifications = super::media::classification_options(conn, &context).await?;
+    let artifact_tags = super::artifacts::tag_options(conn, &context).await?;
+    let sections = vec![
         SectionCount {
             section: ReportSection::CaseInformation,
             rows: 1,
         },
         SectionCount {
-            section: ReportSection::EvidenceSources,
-            rows: ids.len() as u64,
+            section: ReportSection::Artifacts,
+            rows: artifact_tags.iter().map(|tag| tag.count).sum(),
+        },
+        SectionCount {
+            section: ReportSection::Media,
+            rows: media_classifications
+                .iter()
+                .map(|option| option.count)
+                .sum(),
         },
     ];
-    for (section, sql, available) in [
-        (ReportSection::Artifacts, format!("{LATEST} SELECT COUNT(*) {ARTIFACTS}"), context.tables.contains("plugin_results") && context.tables.contains("plugin_jobs")),
-        (ReportSection::Media, "SELECT COUNT(*) FROM media_gallery_items g WHERE ".into(), context.tables.contains("media_gallery_items")),
-        (ReportSection::Timeline, format!("{LATEST} SELECT COUNT(*) FROM artifact_timeline_events e JOIN plugin_results r ON r.id=e.artifact_id JOIN latest_jobs latest ON latest.id=r.job_id WHERE "), context.tables.contains("artifact_timeline_events") && context.tables.contains("plugin_results") && context.tables.contains("plugin_jobs")),
-        (ReportSection::ProcessingLog, "SELECT COUNT(*) FROM plugin_jobs j WHERE ".into(), context.tables.contains("plugin_jobs")),
-    ] {
-        let column = match section { ReportSection::Media => "g.datasource_id", ReportSection::ProcessingLog => "j.datasource_id", _ => "r.datasource_id" };
-        let rows = if available { scoped(sql, column, &ids).build_query_scalar::<i64>().fetch_one(&mut *conn).await.map_err(|e| e.to_string())? as u64 } else { 0 };
-        sections.push(SectionCount { section, rows });
-    }
     Ok(ReportCatalog {
         datasources: context.datasources,
         sections,
+        media_classifications,
+        artifact_tags,
     })
 }

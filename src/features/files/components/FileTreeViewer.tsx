@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { archiveSourcePath, isArchiveMember, isBrowsableZip, prepareArchiveMember } from "../services/archiveBrowser";
 import {
   Tree,
   type NodeRendererProps,
@@ -49,6 +50,7 @@ type FileTreeViewerProps = {
   rootNode: EvidenceTreeNode | null;
   rootNodes?: EvidenceTreeNode[];
   selectedDirectory: EvidenceTreeNode | null;
+  revealedNode?: EvidenceTreeNode | null;
   selectedFileView?: FileViewSelection | null;
   fileViewCounts?: Record<string, number>;
   fileViewDataSources?: Array<{ id: string; name: string }>;
@@ -154,21 +156,21 @@ function useElementSize<TElement extends HTMLElement>() {
 
 function buildRealTreeNodes(
   nodes: EvidenceTreeNode[],
-  options: { showFileLeaves: boolean },
+  options: { showFileLeaves: boolean; revealNodeId?: string },
 ): AutopsyTreeNode[] {
   const visibleNodes: AutopsyTreeNode[] = [];
 
   for (const node of nodes) {
-    if (node.kind === "file" && !options.showFileLeaves) {
+    if (node.kind === "file" && !isBrowsableZip(node) && !options.showFileLeaves && node.id !== options.revealNodeId) {
       continue;
     }
 
     const children = buildRealTreeNodes(node.children ?? [], options);
     const lazyChildren =
       children.length === 0 &&
-      node.kind === "directory" &&
+      (node.kind === "directory" || isBrowsableZip(node)) &&
       node.children === undefined &&
-      (node.childCount ?? node.files) > 0
+      ((node.childCount ?? node.files) > 0 || isBrowsableZip(node))
         ? [
             {
               id: `${node.id}:loading`,
@@ -245,6 +247,7 @@ function buildAutopsyTree(
   options: {
     fileViewCounts: Record<string, number>;
     showFileLeaves: boolean;
+    revealNodeId?: string;
     tagSummaries: FileTagSummary[];
   },
 ): AutopsyTreeNode[] {
@@ -738,7 +741,7 @@ function EvidenceTreeNodeRow({
           variant="ghost"
           size="icon"
           className="size-5 shrink-0 rounded-sm hover:bg-transparent"
-          disabled={node.isLeaf || node.data.kind === "file"}
+          disabled={node.isLeaf}
           aria-label={node.isOpen ? "Collapse item" : "Expand item"}
           onClick={() => {
             if (node.isInternal) {
@@ -811,7 +814,7 @@ function EvidenceTreeNodeRow({
                 ) : (
                   <FolderOpen className="size-3.5" aria-hidden="true" />
                 )}
-                {node.data.kind === "file" ? "Open file" : "Open folder"}
+                {node.data.kind === "file" ? "Open file" : isArchiveMember(node.data.path) ? "Open ZIP file" : "Open folder"}
               </ContextMenuItem>
               <ContextMenuItem
                 className="text-xs"
@@ -873,7 +876,10 @@ function EvidenceTreeNodeRow({
 
 async function openTreeNodePath(node: AutopsyTreeNode) {
   try {
-    await openPath(node.path);
+    const path = isArchiveMember(node.path)
+      ? node.kind === "file" ? await prepareArchiveMember(node.path) : archiveSourcePath(node.path)
+      : node.path;
+    if (path) await openPath(path);
   } catch (error) {
     console.error(`Failed to open ${node.path}`, error);
   }
@@ -881,7 +887,7 @@ async function openTreeNodePath(node: AutopsyTreeNode) {
 
 async function revealTreeNodePath(node: AutopsyTreeNode) {
   try {
-    await revealItemInDir(node.path);
+    await revealItemInDir(archiveSourcePath(node.path) ?? node.path);
   } catch (error) {
     console.error(`Failed to reveal ${node.path}`, error);
   }
@@ -891,6 +897,7 @@ export function FileTreeViewer({
   rootNode,
   rootNodes,
   selectedDirectory,
+  revealedNode,
   selectedFileView,
   fileViewCounts = {},
   fileViewDataSources = [],
@@ -927,9 +934,10 @@ export function FileTreeViewer({
       buildAutopsyTree(sourceTreeData, {
         fileViewCounts,
         showFileLeaves,
+        revealNodeId: revealedNode?.id,
         tagSummaries,
       }),
-    [fileViewCounts, showFileLeaves, sourceTreeData, tagSummaries],
+    [fileViewCounts, showFileLeaves, sourceTreeData, tagSummaries, revealedNode?.id],
   );
 
   useEffect(() => {
@@ -942,6 +950,11 @@ export function FileTreeViewer({
       return;
     }
 
+    if (revealedNode) {
+      selectedNodeRef.current = evidenceNodeToAutopsyNode(revealedNode);
+      setSelectedTreeNodeId(revealedNode.id);
+      return;
+    }
     if (selectedDirectory) {
       selectedNodeRef.current = evidenceNodeToAutopsyNode(selectedDirectory);
       setSelectedTreeNodeId(selectedDirectory.id);
@@ -950,12 +963,19 @@ export function FileTreeViewer({
 
     selectedNodeRef.current = null;
     setSelectedTreeNodeId(null);
-  }, [selectedDirectory, selectedFileView, treeData]);
+  }, [selectedDirectory, selectedFileView, treeData, revealedNode]);
 
   useEffect(() => {
     setBackStack([]);
     setForwardStack([]);
   }, [sourceTreeData]);
+
+  useEffect(() => {
+    const target = revealedNode ?? selectedDirectory;
+    if (!target || !treePanel.size.height) return;
+    treeRef.current?.openParents(target.id);
+    void treeRef.current?.scrollTo(target.id);
+  }, [selectedDirectory, revealedNode, treeData, treePanel.size.height]);
 
   useEffect(() => {
     saveFileTreeOpenState(treeOpenState);

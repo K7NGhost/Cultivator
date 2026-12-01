@@ -147,6 +147,31 @@ pub(crate) fn indexed_metadata(path: &Path) -> Result<Option<IndexedFile>, Strin
         path.display()
     ))
 }
+/// Stream clones of individual manifest records instead of duplicating the
+/// complete cached manifest for background consumers.
+pub(crate) fn indexed_entry_iter(
+    path: &Path,
+) -> Result<Option<impl Iterator<Item = IndexedFile>>, String> {
+    let Some(index) = index(path)? else {
+        return Ok(None);
+    };
+    let path_key = key(path);
+    let prefix = format!("{path_key}/");
+    let mut position = 0;
+    Ok(Some(std::iter::from_fn(move || {
+        while let Some(entry) = index.files.get(position) {
+            position += 1;
+            if entry.local_path.as_ref().is_some_and(|p| {
+                let k = key(p);
+                k == path_key || k.starts_with(&prefix)
+            }) {
+                return Some(entry.clone());
+            }
+        }
+        None
+    })))
+}
+
 pub(crate) fn indexed_entries(
     path: &Path,
     recursive: bool,
@@ -207,14 +232,22 @@ pub(crate) fn visit_files(
 
 /// Original image containers represented by this indexed datasource root.
 pub(crate) fn source_images(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let Some(index) = index(root)? else { return Ok(Vec::new()); };
+    let Some(index) = index(root)? else {
+        return Ok(Vec::new());
+    };
     // Empty filesystems can still contain recoverable logs in raw image space.
     let description: serde_json::Value = serde_json::from_reader(
-        File::open(index.root.join("source.json")).map_err(|e| e.to_string())?
-    ).map_err(|e| e.to_string())?;
-    Ok(description["originalPaths"].as_array().ok_or("Missing original evidence paths")?
-        .iter().filter_map(|path| path.as_str().map(PathBuf::from))
-        .collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+        File::open(index.root.join("source.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(description["originalPaths"]
+        .as_array()
+        .ok_or("Missing original evidence paths")?
+        .iter()
+        .filter_map(|path| path.as_str().map(PathBuf::from))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect())
 }
 
 // One actor owns each borrowing image/filesystem pair; independent sources can
@@ -387,6 +420,7 @@ impl Write for CheckedWriter<'_> {
     }
 }
 pub(crate) fn read_prefix(path: &Path, count: usize) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = crate::zip_browser::prefix(path, count)? { return Ok(bytes); }
     if let Some(file) = indexed_metadata(path)? {
         return request(
             &file,
@@ -410,6 +444,7 @@ pub(crate) fn ensure_local_checked(
     path: &Path,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<PathBuf, String> {
+    if let Some(local) = crate::zip_browser::ensure_local(path, cancelled)? { return Ok(local); }
     let Some(file) = indexed_metadata(path)? else {
         return Ok(path.to_path_buf());
     };

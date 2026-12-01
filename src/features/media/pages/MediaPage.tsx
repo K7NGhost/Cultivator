@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { useNavigate } from "react-router-dom";
+import { mediaFileLocationUrl } from "@/features/files/services/fileLocation";
 import {
   FixedSizeGrid,
   type GridChildComponentProps,
@@ -48,7 +50,7 @@ import {
 } from "@/features/datasources";
 import type { DataSourceRecord } from "@/features/datasources";
 import { MediaImagePreview } from "../components/MediaImagePreview";
-import { CsamImageBlurToggle, CsamImageRevealProvider, useCsamImageReveal } from "../components/CsamImageBlur";
+import { CsamImageBlurToggle, useCsamImageReveal } from "../components/CsamImageBlur";
 import { DirectorySearch } from "../components/DirectorySearch";
 import { HashsetPanel } from "../components/HashsetPanel";
 import { listHashsetHitMediaPage, type HashsetFilter } from "../services/hashsetRepository";
@@ -464,7 +466,6 @@ export function MediaPage() {
   </>;
 
   return (
-    <CsamImageRevealProvider key={activeCase?.databasePath ?? "no-case"}>
     <div className="flex h-full min-h-0 flex-col bg-background">
       <section className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -658,7 +659,6 @@ export function MediaPage() {
       </Suspense>}
       <VideoPlayerSheet item={galleryActive ? playerItem : null} onOpenChange={setPlayerItem} />
     </div>
-    </CsamImageRevealProvider>
   );
 }
 
@@ -951,6 +951,7 @@ function MediaTilePreview({
   tile: MediaItem;
 }) {
   const classification = mediaType === "image" ? vicClassification(tile.vicCategory, customCategories) : undefined;
+  const navigate = useNavigate();
   const csam = useCsamImageReveal(tile);
   const tileButton = (
     <button
@@ -1020,6 +1021,10 @@ function MediaTilePreview({
         </ContextMenuItem>}
         {onOpenImage && <ContextMenuItem className="text-xs" onSelect={() => onOpenImage(tile)}>
           <Expand className="size-3.5" aria-hidden="true" />Open image
+        </ContextMenuItem>}
+        {mediaType === "image" && <ContextMenuItem className="text-xs"
+          onSelect={() => navigate(mediaFileLocationUrl(tile))}>
+          <FolderSearch className="size-3.5" aria-hidden="true" />Show in file tree
         </ContextMenuItem>}
         {onClassify && <>
           {[...VIC_CATEGORIES, ...(customCategories ?? [])].map((entry) => <ContextMenuItem key={entry.value} className="gap-2 text-xs" disabled={classificationSaving}

@@ -1,3 +1,5 @@
+import { readableArtifactValue } from "../utils/readableArtifactValue";
+import { ArtifactRowDetails } from "../components/ArtifactRowDetails";
 import { ArtifactTreeViewer } from "../components/ArtifactTreeViewer";
 import { PagedArtifactPanel } from "../components/PagedArtifactPanel";
 import { useArtifactDetailTab } from "../hooks/useArtifactDetailTab";
@@ -68,7 +70,6 @@ import {
 } from "../utils/customTableGrouping";
 import { getCustomTableViewportLayout } from "../utils/customTableLayout";
 import { getArtifactTableView } from "../utils/artifactTableView";
-import { formatArtifactTableCell } from "../utils/artifactTableFormatting";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { parseTimestamp } from "@/lib/timeZone";
 import type {
@@ -80,6 +81,9 @@ import type { PythonPlugin } from "@/features/plugins";
 import { cn } from "@/lib/utils";
 import { useTaggedArtifactCatalog } from "../hooks/useTaggedArtifactCatalog";
 import { filterTaggedArtifacts } from "../utils/taggedArtifactFilter";
+import { useArtifactRowFilters } from "../hooks/useArtifactRowFilters";
+import { ArtifactRowFilters } from "../components/ArtifactRowFilters";
+import { artifactQueryActive, filterArtifactRows } from "../utils/artifactRowFilters";
 
 type LoadState = {
   error: string | null;
@@ -373,6 +377,7 @@ function useCustomTableSortedIndexes(
   const workerRef = useRef<Worker | null>(null);
   const requestIdRef = useRef(0);
   const [sortedIndexes, setSortedIndexes] = useState<number[]>([]);
+  const [sortedRows, setSortedRows] = useState(rows);
   const [isSorting, setIsSorting] = useState(false);
 
   useEffect(() => {
@@ -385,6 +390,7 @@ function useCustomTableSortedIndexes(
   useEffect(() => {
     requestIdRef.current += 1;
     const requestId = requestIdRef.current;
+    setSortedRows(rows);
 
     if (!sort.key || rows.length === 0) {
       workerRef.current?.terminate();
@@ -446,7 +452,7 @@ function useCustomTableSortedIndexes(
     };
   }, [rows, sort]);
 
-  return { isSorting, sortedIndexes };
+  return { isSorting, sortedIndexes: sortedRows === rows ? sortedIndexes : [] };
 }
 
 function formatArtifactFileLabel(artifact: StoredArtifactRecord) {
@@ -1168,6 +1174,11 @@ function LoadedArtifactPropertiesPanel({
     useState<ArtifactEntryViewMode>("all");
   const combinedTable = useMemo(() => getArtifactTableView(artifactOptions), [artifactOptions]);
   const selectedTable = useMemo(() => getArtifactTableView(artifact ? [artifact] : []), [artifact]);
+  const canViewAllEntries = artifactOptions.length > 1 && combinedTable !== null;
+  const isViewingAllEntries = canViewAllEntries && entryViewMode === "all";
+  const tableView = isViewingAllEntries ? combinedTable : selectedTable;
+  const rowFilters = useArtifactRowFilters(JSON.stringify(isViewingAllEntries ? artifactOptions.map(item => item.id) : [artifact?.id]));
+  const filteredTable = useMemo(() => filterArtifactRows(tableView, rowFilters.applied), [tableView, rowFilters.applied]);
 
   if (!artifact) {
     return (
@@ -1179,10 +1190,6 @@ function LoadedArtifactPropertiesPanel({
 
   const model = getArtifactModel(artifact.resultKind);
   const category = getPayloadCategory(artifact);
-  const canViewAllEntries =
-    artifactOptions.length > 1 && combinedTable !== null;
-  const isViewingAllEntries = canViewAllEntries && entryViewMode === "all";
-  const tableView = isViewingAllEntries ? combinedTable : selectedTable;
   const fileSelectorLabel = isViewingAllEntries
     ? "All entries"
     : formatArtifactFileLabel(artifact);
@@ -1311,13 +1318,19 @@ function LoadedArtifactPropertiesPanel({
           </div>
         )}
 
+        {detailTab !== "properties" && tableView && <>
+          <ArtifactRowFilters key={rowFilters.draft.scope} columns={tableView.columns} filters={rowFilters} />
+          <div className="shrink-0 border-b px-2 py-1 text-[11px] text-muted-foreground" role="status">{rowFilters.pending ? "Updating artifact results…" : `${filteredTable?.rows.length.toLocaleString()} of ${tableView.rows.length.toLocaleString()} entries`}</div>
+        </>}
         <TabsContent
           value="table"
           className="m-0 min-h-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
         >
-          {tableView ? (
+          {filteredTable ? (
             <CustomTableArtifactPreview
-              table={tableView}
+              sourceArtifacts={artifactOptions}
+              table={filteredTable}
+              filtersActive={artifactQueryActive(rowFilters.applied)}
               subtitle={isViewingAllEntries ? "All entries" : undefined}
               selectedArtifactId={artifact.resultKind !== "custom_table" ? artifact.id : undefined}
               onSelectArtifactId={artifact.resultKind !== "custom_table" ? (id) => {
@@ -1338,7 +1351,7 @@ function LoadedArtifactPropertiesPanel({
         >
           <ArtifactPreviewPanel
             artifact={artifact}
-            table={tableView}
+            table={filteredTable}
             sourceArtifacts={artifactOptions}
             onSelectArtifactId={(id) => {
               const selected = artifactOptions.find((option) => option.id === id);
@@ -1431,17 +1444,24 @@ function ArtifactPreviewPanel({
 }
 
 function CustomTableArtifactPreview({
+  sourceArtifacts,
   subtitle,
   table,
   selectedArtifactId,
   onSelectArtifactId,
+  filtersActive = false,
 }: {
+  sourceArtifacts?: StoredArtifactRecord[];
   subtitle?: string;
   table: CustomTableView;
   selectedArtifactId?: string;
   onSelectArtifactId?: (id: string) => void;
+  filtersActive?: boolean;
 }) {
   const timeZone = useTimeZone();
+  const [detailIndex, setDetailIndex] = useState<number | null>(null);
+  useEffect(() => setDetailIndex(null), [table]);
+  const detailRow = detailIndex === null ? undefined : table.rows[detailIndex];
   const scrollbarSize = useNativeScrollbarSize();
   const [sort, setSort] = useState<CustomTableSortState>(() => ({
     key: table.columns[0]?.key ?? "",
@@ -1500,11 +1520,12 @@ function CustomTableArtifactPreview({
         </Badge>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-hidden p-2">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
         <div className="relative h-full overflow-hidden rounded-sm border">
           {table.rows.length === 0 ? (
             <div className="grid h-full place-items-center px-2 py-2 text-center text-xs text-muted-foreground">
-              No rows were added to this table.
+              {filtersActive ? "No rows match the current search and column filters." : "No rows were added to this table."}
             </div>
           ) : (
             <AutoSizer>
@@ -1531,8 +1552,9 @@ function CustomTableArtifactPreview({
                   const sourceRowIndex = sortedIndexes[index] ?? index;
                   const groupedRow = table.rows[sourceRowIndex];
                   const sourceId = groupedRow ? table.sources[groupedRow.primarySourceIndex]?.artifactId : undefined;
-                  const selected = selectedArtifactId !== undefined && sourceId === selectedArtifactId;
+                  const selected = detailIndex === sourceRowIndex || (detailIndex === null && selectedArtifactId !== undefined && sourceId === selectedArtifactId);
                   const selectRow = () => {
+                    setDetailIndex(sourceRowIndex);
                     if (sourceId) onSelectArtifactId?.(sourceId);
                   };
 
@@ -1540,26 +1562,26 @@ function CustomTableArtifactPreview({
                     <div
                       key={key}
                       role="row"
-                      aria-selected={onSelectArtifactId ? selected : undefined}
-                      tabIndex={onSelectArtifactId ? 0 : undefined}
-                      onClick={onSelectArtifactId ? selectRow : undefined}
-                      onKeyDown={onSelectArtifactId ? (event) => {
+                      aria-selected={selected}
+                      tabIndex={0}
+                      onClick={selectRow}
+                      onKeyDown={(event) => {
                         if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                           event.preventDefault();
                           selectRow();
                         }
-                      } : undefined}
+                      }}
                       style={{ ...style, width: layout.tableContentWidth }}
                       className={cn(
                         "flex border-b text-xs hover:bg-muted/40",
                         index % 2 === 1 && "bg-muted/15",
-                        onSelectArtifactId && "cursor-pointer focus-visible:outline focus-visible:outline-ring focus-visible:-outline-offset-2",
+                        "cursor-pointer focus-visible:outline focus-visible:outline-ring focus-visible:-outline-offset-2",
                         selected && "bg-primary/10",
                       )}
                     >
                       {table.columns.map((column, columnIndex) => {
-                        const rawValue = formatTableCell(groupedRow?.values[column.key]);
-                        const value = formatArtifactTableCell(
+                        const rawValue = readableArtifactValue(groupedRow?.values[column.key]);
+                        const value = readableArtifactValue(
                           groupedRow?.values[column.key],
                           column,
                           timeZone,
@@ -1708,6 +1730,8 @@ function CustomTableArtifactPreview({
             </div>
           ) : null}
         </div>
+      </div>
+      {detailRow && <ArtifactRowDetails sourceMetadata={sourceArtifacts?.find(item => item.id === table.sources[detailRow.primarySourceIndex]?.artifactId)?.payload} columns={table.columns} values={detailRow.values} timeZone={timeZone} occurrences={detailRow.occurrenceCount} source={table.sources[detailRow.primarySourceIndex]?.filePath} rowNumber={detailIndex! + 1} onClose={() => setDetailIndex(null)} />}
       </div>
     </div>
   );

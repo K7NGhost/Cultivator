@@ -18,16 +18,20 @@ import { CaseProvider, useCases } from "@/features/cases";
 import { EvidenceProvider } from "@/features/evidence";
 import { FilesPage } from "@/features/files/pages/FilesPage";
 import { MediaPage } from "@/features/media/pages/MediaPage";
+import { CsamImageRevealProvider } from "@/features/media/components/CsamImageBlur";
 import { MapTabsPage } from "@/features/mapping/pages/MapTabsPage";
 import { TimelinePage } from "@/features/timeline/pages/TimelinePage";
 import { PluginsPage } from "@/features/plugins/pages/PluginsPage";
 import { usePluginJobMonitor } from "@/features/plugins/hooks/usePluginJobMonitor";
-import { SearchPage } from "@/features/search/pages/SearchPage";
+import { SearchTabsPage } from "@/features/search/pages/SearchTabsPage";
+import { ChatPage } from "@/features/chat/ChatPage";
 import { ReportsPage } from "@/features/reports/pages/ReportsPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { initializePerformanceSettings } from "@/features/settings/performanceSettings";
+import { useCaseIndexer } from "@/features/settings/indexingSettings";
 
 const workspaceRoutes = [
+  { path: "/chat", element: <ChatPage /> },
   { path: "/map", element: <MapTabsPage /> },
   { path: "/settings", element: <SettingsPage /> },
   {
@@ -40,7 +44,7 @@ const workspaceRoutes = [
   },
   {
     path: "/search",
-    element: <SearchPage />,
+    element: <SearchTabsPage />,
   },
   {
     path: "/media",
@@ -79,6 +83,7 @@ function AppShellContent() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(loadSidebarOpenState);
   const { activeCase } = useCases();
   usePluginJobMonitor(activeCase);
+  useCaseIndexer(activeCase?.databasePath ?? null);
 
   function updateSidebarOpenState(isOpen: boolean) {
     setIsSidebarOpen(isOpen);
@@ -108,7 +113,9 @@ function AppShellContent() {
           <ModeToggle />
         </header>
         <main className="min-h-0 flex-1 overflow-hidden">
-          <PersistentWorkspace />
+          <CsamImageRevealProvider key={activeCase?.databasePath ?? "no-case"}>
+            <PersistentWorkspace />
+          </CsamImageRevealProvider>
         </main>
       </SidebarInset>
       <StartupLoadingOverlay />

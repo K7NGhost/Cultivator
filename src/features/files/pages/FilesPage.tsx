@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useLocation } from "react-router-dom";
 import { AlertCircle, Plus, Play, Search } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -72,6 +73,8 @@ import {
 import type { PythonPlugin } from "@/features/plugins";
 import { cn } from "@/lib/utils";
 import { notifyFilesWorkspaceReady } from "../events/workspaceReadiness";
+import { isBrowsableDirectory, isBrowsableZip, isZipDirectory, loadArchiveDirectory } from "../services/archiveBrowser";
+import { resolveFileLocation } from "../services/fileLocation";
 
 function getPluginTargetLabel(target: PythonPlugin["target"]) {
   switch (target) {
@@ -141,8 +144,18 @@ function createFileViewPageInfo(
 }
 
 export function FilesPage() {
+  const location = useLocation();
+  const revealedLocation = useRef<string | null>(null);
+  const navigationLocation = useRef(location.key);
   const { error, isLoading, listing } = useEvidence();
   const { activeCase } = useCases();
+  const [evidenceTreeRoot, setEvidenceTreeRoot] = useState<EvidenceTreeNode | null>(listing?.tree ?? null);
+  useEffect(() => { setEvidenceTreeRoot(listing?.tree ?? null); }, [listing]);
+  const directoryRequest = useRef(0);
+  const treeScope = useRef("");
+  treeScope.current = `${activeCase?.id ?? ""}:${listing?.rootPath ?? ""}`;
+  useEffect(() => { directoryRequest.current++; }, [activeCase?.id, listing?.rootPath]);
+  const [revealedNode, setRevealedNode] = useState<EvidenceTreeNode | null>(null);
   const [selectedDirectory, setSelectedDirectory] =
     useState<EvidenceTreeNode | null>(null);
   const [selectedFileView, setSelectedFileView] =
@@ -205,8 +218,8 @@ export function FilesPage() {
   const [selectedFileViewPageInfo, setSelectedFileViewPageInfo] =
     useState<FileViewPageInfo | null>(null);
   const treeRootNodes = useMemo(() => {
-    return [...dataSourceTreeNodes, ...(listing?.tree ? [listing.tree] : [])];
-  }, [dataSourceTreeNodes, listing?.tree]);
+    return [...dataSourceTreeNodes, ...(evidenceTreeRoot ? [evidenceTreeRoot] : [])];
+  }, [dataSourceTreeNodes, evidenceTreeRoot]);
   const fileViewRoots = useMemo(() => {
     if (fileViewDataSourceId !== "all") {
       return (
@@ -347,12 +360,12 @@ export function FilesPage() {
   }, [activeCase]);
 
   useEffect(() => {
-    if (listing || selectedDirectory || selectedFileView || !dataSourceTreeNodes[0]) {
+    if ((location.pathname === "/files" && new URLSearchParams(location.search).get("path")) || listing || selectedDirectory || selectedFileView || !dataSourceTreeNodes[0]) {
       return;
     }
 
     selectDataSourceRoot(dataSourceTreeNodes[0]);
-  }, [dataSourceTreeNodes, listing, selectedDirectory, selectedFileView]);
+  }, [dataSourceTreeNodes, listing, selectedDirectory, selectedFileView, location.pathname, location.search]);
 
   useEffect(() => {
     if (!activeCase) {
@@ -604,11 +617,62 @@ export function FilesPage() {
     };
   }, [selectedEntry]);
 
+  useEffect(() => {
+    if (navigationLocation.current !== location.key) {
+      navigationLocation.current = location.key;
+      directoryRequest.current++;
+      setIsEntriesLoading(false);
+    }
+    const params = new URLSearchParams(location.search);
+    const path = params.get("path");
+    const revealKey = `${location.key}:${treeScope.current}`;
+    if (location.pathname !== "/files" || !path || !activeCase || isDataSourcesLoading || !treeRootNodes.length ||
+        revealedLocation.current === revealKey) return;
+    revealedLocation.current = revealKey;
+    setRevealedNode(null);
+    const version = ++directoryRequest.current;
+    const scope = treeScope.current;
+    const current = () => directoryRequest.current === version && treeScope.current === scope;
+    const check = () => { if (!current()) throw new Error("File navigation cancelled."); };
+    setEntriesError(null);
+    setIsEntriesLoading(true);
+    void resolveFileLocation(treeRootNodes, path, async (node, offset) => {
+      if (node.kind === "datasource") return { entries: (node.children ?? []).map(treeNodeToDirectoryEntry) };
+      if (isZipDirectory(node)) {
+        const archive = await loadArchiveDirectory(node.path, offset);
+        return { entries: archive.entries, archive };
+      }
+      return { entries: await invoke<EvidenceDirectoryEntry[]>("list_directory_entries", { path: node.path }) };
+    }, check, async child => {
+      const entries = await invoke<EvidenceDirectoryEntry[]>("describe_paths", { paths: [child] });
+      return entries[0];
+    }, params.get("member")).then(result => {
+      if (!current()) return;
+      const update = (nodes: EvidenceTreeNode[]) => result.branches.reduce(
+        (tree, branch) => replaceTreeNodeChildren(tree, branch.parent.id, branch.children), nodes);
+      setDataSourceTreeNodes(update);
+      setEvidenceTreeRoot(root => root ? update([root])[0] : null);
+      setSelectedFileView(null);
+      selectedFileViewRef.current = null;
+      setSelectedFileViewPageInfo(result.archive ?? null);
+      setSelectedDirectory(result.directory);
+      setVisibleEntries(result.entries);
+      setSelectedEntry(result.entry);
+      setRevealedNode(result.target);
+      setPreviewError(null);
+      setIsFileViewPageLoading(false);
+    }).catch(error => {
+      if (current()) setEntriesError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (current()) setIsEntriesLoading(false);
+    });
+  }, [location.pathname, location.search, location.key, activeCase, isDataSourcesLoading, treeRootNodes]);
+
   async function loadDirectoryEntries(
     node: EvidenceTreeNode,
-    options: { pushHistory?: boolean } = {},
+    options: { pushHistory?: boolean; offset?: number } = {},
   ) {
-    if (node.kind !== "directory") {
+    if (!isBrowsableDirectory(node)) {
       return;
     }
 
@@ -626,15 +690,18 @@ export function FilesPage() {
     setSelectedDirectory(node);
     setEntriesError(null);
     setIsEntriesLoading(true);
+    setIsFileViewPageLoading(false);
+    const version = ++directoryRequest.current;
 
     try {
-      const entries = await invoke<EvidenceDirectoryEntry[]>(
-        "list_directory_entries",
-        { path: node.path },
-      );
+      const archive = isZipDirectory(node) ? await loadArchiveDirectory(node.path, options.offset ?? 0) : null;
+      const entries = archive?.entries ?? await invoke<EvidenceDirectoryEntry[]>("list_directory_entries", { path: node.path });
+      if (directoryRequest.current !== version) return;
+      setSelectedFileViewPageInfo(archive);
       setVisibleEntries(entries);
       setSelectedEntry(entries[0] ?? null);
     } catch (caughtError) {
+      if (directoryRequest.current !== version) return;
       setEntriesError(
         caughtError instanceof Error
           ? caughtError.message
@@ -643,7 +710,7 @@ export function FilesPage() {
       setVisibleEntries([]);
       setSelectedEntry(null);
     } finally {
-      setIsEntriesLoading(false);
+      if (directoryRequest.current === version) setIsEntriesLoading(false);
     }
   }
 
@@ -670,6 +737,7 @@ export function FilesPage() {
         path: entry.path,
         kind: entry.kind,
         files: entry.childCount ?? 0,
+        displayPath: entry.displayPath,
       },
       { pushHistory: true },
     );
@@ -699,6 +767,8 @@ export function FilesPage() {
     node: EvidenceTreeNode,
     options: { pushHistory?: boolean } = {},
   ) {
+    directoryRequest.current++;
+    setIsEntriesLoading(false);
     if (options.pushHistory && selectedDirectory?.id !== node.id) {
       setDirectoryHistory((history) =>
         selectedDirectory ? [...history, selectedDirectory] : history,
@@ -718,6 +788,7 @@ export function FilesPage() {
   }
 
   function selectTreeNode(node: EvidenceTreeNode) {
+    if (node.loadMore) { void loadTreeNodeChildren(node); return; }
     setSelectedFileView(null);
     selectedFileViewRef.current = null;
     setSelectedFileViewPageInfo(null);
@@ -726,8 +797,15 @@ export function FilesPage() {
       selectDataSourceRoot(node, { pushHistory: true });
       return;
     }
+    if (isBrowsableZip(node)) {
+      void loadTreeNodeChildren({ ...node, children: undefined });
+      void loadDirectoryEntries(node, { pushHistory: selectedDirectory?.id !== node.id });
+      return;
+    }
 
-    if (node.kind === "file") {
+    if (node.kind === "file" && !isBrowsableZip(node)) {
+      directoryRequest.current++;
+      setIsEntriesLoading(false);
       setSelectedEntry(treeNodeToDirectoryEntry(node));
       setPreviewError(null);
       return;
@@ -738,34 +816,39 @@ export function FilesPage() {
 
   async function loadTreeNodeChildren(node: EvidenceTreeNode) {
     if (
-      node.kind !== "directory" ||
-      node.children !== undefined ||
-      loadingTreeNodePathsRef.current.has(node.path)
+      (!isBrowsableDirectory(node) && !node.loadMore) ||
+      (!node.loadMore && node.children !== undefined) ||
+      loadingTreeNodePathsRef.current.has(`${treeScope.current}:${node.path}:${node.loadMore?.offset ?? 0}`)
     ) {
       return;
     }
 
-    loadingTreeNodePathsRef.current.add(node.path);
+    const requestKey = `${treeScope.current}:${node.path}:${node.loadMore?.offset ?? 0}`;
+    loadingTreeNodePathsRef.current.add(requestKey);
+    const scope = treeScope.current;
 
     try {
-      const entries = await invoke<EvidenceDirectoryEntry[]>(
-        "list_directory_entries",
-        { path: node.path },
-      );
+      const archive = (node.loadMore || isZipDirectory(node)) ? await loadArchiveDirectory(node.path, node.loadMore?.offset ?? 0) : null;
+      const entries = archive?.entries ?? await invoke<EvidenceDirectoryEntry[]>("list_directory_entries", { path: node.path });
+      if (scope !== treeScope.current) return;
+      const parent = node.loadMore ? { ...node, id: node.loadMore.parentId } : node;
       const children = entries.map((entry) =>
-        directoryEntryToNestedTreeNode(node, entry),
+        directoryEntryToNestedTreeNode(parent, entry),
       );
+      if (archive?.hasNextPage) children.push({ id: `${parent.id}:more:${archive.offset + archive.entries.length}`, name: "Load more entries…", path: node.path, kind: "directory", files: 0, loadMore: { parentId: parent.id, offset: archive.offset + archive.entries.length } });
       setDataSourceTreeNodes((currentNodes) =>
-        replaceTreeNodeChildren(currentNodes, node.id, children),
+        replaceTreeNodeChildren(currentNodes, parent.id, children, !!node.loadMore),
       );
+      setEvidenceTreeRoot(current => current ? replaceTreeNodeChildren([current], parent.id, children, !!node.loadMore)[0] : null);
     } catch (caughtError) {
+      if (scope !== treeScope.current) return;
       setEntriesError(
         caughtError instanceof Error
           ? caughtError.message
           : String(caughtError),
       );
     } finally {
-      loadingTreeNodePathsRef.current.delete(node.path);
+      loadingTreeNodePathsRef.current.delete(requestKey);
     }
   }
 
@@ -817,6 +900,7 @@ export function FilesPage() {
   }
 
   function selectFileView(view: FileViewSelection) {
+    directoryRequest.current++;
     if (view.tagName) {
       void loadTaggedFileView(view);
       return;
@@ -944,6 +1028,9 @@ export function FilesPage() {
       return;
     }
 
+    if (!selectedFileView && selectedDirectory && isZipDirectory(selectedDirectory)) {
+      void loadDirectoryEntries(selectedDirectory, { offset: Math.max(0, selectedFileViewPageInfo.offset - selectedFileViewPageInfo.limit) }); return;
+    }
     void loadFileViewPage(
       Math.max(
         0,
@@ -957,6 +1044,9 @@ export function FilesPage() {
       return;
     }
 
+    if (!selectedFileView && selectedDirectory && isZipDirectory(selectedDirectory)) {
+      void loadDirectoryEntries(selectedDirectory, { offset: selectedFileViewPageInfo.offset + selectedFileViewPageInfo.limit }); return;
+    }
     void loadFileViewPage(
       selectedFileViewPageInfo.offset + selectedFileViewPageInfo.limit,
     );
@@ -1305,9 +1395,10 @@ export function FilesPage() {
           className="min-h-0 min-w-0 overflow-hidden"
         >
           <FileTreeViewer
-            rootNode={listing?.tree ?? null}
+            rootNode={evidenceTreeRoot}
             rootNodes={treeRootNodes}
             selectedDirectory={selectedDirectory}
+            revealedNode={selectedEntry?.path === revealedNode?.path ? revealedNode : null}
             selectedFileView={selectedFileView}
             fileViewCounts={fileViewCounts}
             fileViewDataSources={dataSources.map((dataSource) => ({
@@ -1317,7 +1408,7 @@ export function FilesPage() {
             selectedFileViewDataSourceId={fileViewDataSourceId}
             tagSummaries={fileTagSummaries}
             onSelectFileViewDataSource={setFileViewDataSourceId}
-            onSelectNode={selectTreeNode}
+            onSelectNode={node => { setRevealedNode(null); selectTreeNode(node); }}
             onExpandNode={(node) => {
               void loadTreeNodeChildren(node);
             }}
@@ -1352,11 +1443,11 @@ export function FilesPage() {
                 entries={visibleEntries}
                 isLoading={isEntriesLoading || isFileViewPageLoading}
                 selectedEntry={selectedEntry}
-                title={selectedFileView?.name}
+                title={selectedFileView?.name ?? selectedDirectory?.name}
                 statusLabel={
                   selectedFileView
                     ? "Autopsy file view"
-                    : "Directory-only acquisition"
+                    : selectedDirectory && isZipDirectory(selectedDirectory) ? "ZIP archive" : "Directory-only acquisition"
                 }
                 emptyLabel={
                   selectedFileView
@@ -1773,6 +1864,7 @@ function directoryEntryToTreeNode(
     size: entry.size,
     modifiedMs: entry.modifiedMs,
     childCount: entry.childCount,
+    displayPath: entry.displayPath,
   };
 }
 
@@ -1789,6 +1881,7 @@ function directoryEntryToNestedTreeNode(
     size: entry.size,
     modifiedMs: entry.modifiedMs,
     childCount: entry.childCount,
+    displayPath: entry.displayPath,
   };
 }
 
@@ -1796,19 +1889,20 @@ function replaceTreeNodeChildren(
   nodes: EvidenceTreeNode[],
   nodeId: string,
   children: EvidenceTreeNode[],
+  append = false,
 ): EvidenceTreeNode[] {
   let changed = false;
   const nextNodes = nodes.map((node) => {
     if (node.id === nodeId) {
       changed = true;
-      return { ...node, children };
+      return { ...node, children: append ? [...(node.children ?? []).filter(child => !child.loadMore), ...children] : children };
     }
 
     if (!node.children) {
       return node;
     }
 
-    const nextChildren = replaceTreeNodeChildren(node.children, nodeId, children);
+    const nextChildren = replaceTreeNodeChildren(node.children, nodeId, children, append);
     if (nextChildren !== node.children) {
       changed = true;
       return { ...node, children: nextChildren };
@@ -1850,6 +1944,7 @@ function treeNodeToDirectoryEntry(
     size: node.size,
     modifiedMs: node.modifiedMs,
     childCount: node.childCount ?? node.files,
+    displayPath: node.displayPath,
   };
 }
 
