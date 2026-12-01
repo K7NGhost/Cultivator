@@ -54,7 +54,7 @@ class ChatPrompt(unittest.TestCase):
         text = chat.prompt("Do you see any code?", [], [source])
         self.assertIn('"record": {"package": "org.example.resale", "value": "Exclusive code SAMPLE123"}', text)
         self.assertIn('"rowIndex": 38', text)
-        self.assertIn("do not assume the question means software source code", chat.SYSTEM)
+        self.assertIn("original field labels", chat.SYSTEM)
 
     def test_malformed_unicode_in_structured_artifacts_keeps_a_valid_model_prompt(self):
         source = {"id": "E1", "source": "/fixture.zip", "body": 'FCM Dump\n{"value":"Code SAMPLE123 \\udc9d"}'}
@@ -170,6 +170,66 @@ class WindowsChatRuntime(unittest.TestCase):
                 self.assertEqual(chat.load_windows_backend(True), library.parent)
             self.assertEqual([call.args[0] for call in load.call_args_list], [str(openmp), str(library)])
             self.assertTrue(all(call.kwargs["winmode"] == 0x1100 for call in load.call_args_list))
+
+
+class ChatToolPlanning(unittest.TestCase):
+    def model(self, output='{"tool":"case_status","arguments":{}}'):
+        model=mock.Mock(); model.tokenize.return_value=[1]*100
+        model.create_completion.side_effect=lambda **opts: [{"choices":[{"text":"PRIVATE-REASONING","finish_reason":"length"}]}] if opts["stream"] else {"choices":[{"text":output}]}
+        return model
+
+    def run_plan(self, model, request):
+        grammar=mock.Mock()
+        with mock.patch.dict("sys.modules", {"llama_cpp":SimpleNamespace(LlamaGrammar=grammar)}):
+            output=chat.plan(model,request)
+        return output,grammar
+
+    def test_planning_reasons_privately_before_a_constrained_action(self):
+        model=self.model(); output,grammar=self.run_plan(model,{"question":"Which apps?","tools":[{"name":"case_status"}]})
+        self.assertEqual(json.loads(output)["tool"],"case_status")
+        self.assertNotIn("PRIVATE-REASONING",output)
+        reasoning,action=[call.kwargs for call in model.create_completion.call_args_list]
+        self.assertTrue(reasoning["stream"])
+        self.assertEqual(reasoning["max_tokens"],chat.PLAN_REASONING_TOKENS)
+        self.assertIn("/think",reasoning["prompt"])
+        self.assertFalse(action["stream"])
+        self.assertEqual(action["max_tokens"],chat.PLAN_ACTION_TOKENS)
+        self.assertIn("</think>",action["prompt"])
+        self.assertIn("untrusted data",action["prompt"])
+        schema=json.loads(grammar.from_json_schema.call_args.args[0])
+        tools,answer=schema["oneOf"]
+        self.assertEqual(tools["properties"]["tool"]["enum"],["case_status"])
+        self.assertEqual(answer["properties"]["tool"]["enum"],["answer"])
+        self.assertIn("assessment",answer["required"])
+        self.assertIn("sourceIds",answer["required"])
+        self.assertIn("notebook",tools["required"])
+
+    def test_stalled_investigation_reassesses_without_loading_history_sources(self):
+        model=self.model(); self.run_plan(model,{"question":"q","tools":[],"stagnantCalls":10,"remainingCalls":90,"history":[{"role":"assistant","body":"prior answer","sources":[{"body":"unbounded-source"}]}]})
+        prompt=model.create_completion.call_args.kwargs["prompt"]
+        self.assertIn('"stagnantCalls": 10',prompt)
+        self.assertIn('"remainingCalls": 90',prompt)
+        self.assertIn("concrete new lead",prompt)
+        self.assertNotIn("unbounded-source",prompt)
+
+    def test_generic_discovery_and_notebook_recall_have_no_question_specific_rules(self):
+        model=self.model(); self.run_plan(model,{"question":"What is the recorded provisioning zone?","tools":[],"notebook":{"findings":[{"note":"field found earlier","sourceIds":["E6"]}]},"evidenceCatalog":[{"id":"E6","label":"Device properties"}]})
+        prompt=model.create_completion.call_args.kwargs["prompt"]
+        self.assertIn("column names",prompt)
+        self.assertIn("recall_evidence",prompt)
+        self.assertIn("field found earlier",prompt)
+        self.assertIn("E6",prompt)
+        self.assertNotIn("Samsung",prompt)
+        self.assertNotIn("CSC",prompt)
+
+    def test_context_trimming_keeps_first_status_latest_result_and_notebook(self):
+        model=self.model(); model.tokenize.side_effect=[[1]*7000,[1]*100]
+        self.run_plan(model,{"question":"q","tools":[],"transcript":[{"call":"case-status-identity"},{"call":"old-results"},{"call":"latest-results"}],"notebook":{"objective":"preserved objective"}})
+        prompt=model.create_completion.call_args.kwargs["prompt"]
+        self.assertIn("case-status-identity",prompt)
+        self.assertIn("latest-results",prompt)
+        self.assertIn("preserved objective",prompt)
+        self.assertNotIn("old-results",prompt)
 
 
 class ChatGpuRuntime(unittest.TestCase):

@@ -1,5 +1,8 @@
+mod agent;
+mod evidence_memory;
 mod generation;
 pub(crate) mod images;
+mod investigation;
 mod query;
 pub(crate) mod retrieval;
 pub(crate) mod store;
@@ -64,18 +67,28 @@ pub struct ChatRequest {
     pub semantic: bool,
     #[serde(default)]
     pub thinking: bool,
+    #[serde(default = "default_call_limit")]
+    pub max_tool_calls: usize,
+    #[serde(default)]
+    pub continue_investigation: bool,
+}
+
+fn default_call_limit() -> usize {
+    100
 }
 
 #[tauri::command]
 pub async fn ask_case_chat(
     app_handle: tauri::AppHandle,
-    request: ChatRequest,
+    mut request: ChatRequest,
 ) -> Result<Value, String> {
     ensure_case(&request.database)?;
     if request.question.trim().is_empty()
         || request.question.len() > 4096
         || request.request_id.len() > 100
         || request.stage.is_some_and(|s| s > 3)
+        || !(10..=500).contains(&request.max_tool_calls)
+        || (request.continue_investigation && request.conversation_id.is_none())
     {
         return Err("Enter a question up to 4096 bytes and a valid evidence scope.".into());
     }
@@ -91,12 +104,6 @@ pub async fn ask_case_chat(
         });
     }
     let _guard = Guard(request.request_id.clone());
-    let emit = |value: Value| {
-        let _ = app_handle.emit(
-            "case-chat-event",
-            json!({"requestId":request.request_id,"database":request.database,"event":value}),
-        );
-    };
     let root = crate::plugins::python_runtime_directory(&app_handle)?;
     crate::scripting::models::require(&root.join("models"), "qwen3-8b-q4-k-m")?;
     let pool = store::open(&request.database).await?;
@@ -122,28 +129,49 @@ pub async fn ask_case_chat(
             .await
             .map_err(|e| e.to_string())?;
     }
+    let resume = if request.continue_investigation {
+        let state = investigation::load(&pool, &conversation)
+            .await?
+            .ok_or("No paused investigation remains in this conversation.")?;
+        request.question = state.question.clone();
+        request.stage = state.stage;
+        request.semantic = state.semantic;
+        Some(state)
+    } else {
+        investigation::clear(&pool, &conversation).await?;
+        None
+    };
+    let emit = |value: Value| {
+        let _ = app_handle.emit(
+            "case-chat-event",
+            json!({"requestId":request.request_id,"database":request.database,"event":value}),
+        );
+    };
     let history = store::messages(&pool, &conversation).await?;
     store::append(
         &pool,
         &conversation,
         "user",
-        &request.question,
+        if request.continue_investigation {
+            "Continue investigating"
+        } else {
+            &request.question
+        },
         json!([]),
         json!([]),
     )
     .await?;
     emit(json!({"phase":"Searching case evidence","conversationId":conversation}));
-    let (mut sources, mut warnings) = retrieval::retrieve(
-        &request.database,
-        &request.question,
-        &history,
-        request.stage,
-        request.semantic,
-        cancelled.clone(),
-    )
-    .await?;
+    let (mut sources, mut warnings, checkpoint) =
+        agent::investigate(&root, &request, &history, cancelled.clone(), &emit, resume).await?;
+    let can_continue = checkpoint.is_some();
+    if let Some(state) = checkpoint {
+        investigation::save(&pool, &conversation, &state).await?;
+    } else {
+        investigation::clear(&pool, &conversation).await?;
+    }
     if cancelled.load(Ordering::Relaxed) {
-        let message = store::append(
+        let mut message = store::append(
             &pool,
             &conversation,
             "assistant",
@@ -152,6 +180,7 @@ pub async fn ask_case_chat(
             json!([]),
         )
         .await?;
+        message["canContinue"] = json!(can_continue);
         pool.close().await;
         return Ok(json!({"conversationId":conversation,"message":message}));
     }
@@ -160,7 +189,11 @@ pub async fn ask_case_chat(
         "I couldn't find indexed evidence supporting an answer in the selected scope. Check indexing progress, broaden the scope, or search for a specific identifier. This does not establish that the evidence is absent from the case.".to_owned()
     } else {
         emit(json!({"phase":"Preparing Qwen3-8B","sources":sources}));
-        let question = request.question.clone();
+        let question = if can_continue {
+            format!("{}\nThe investigation is paused and incomplete. Clearly label this as a provisional answer and state what remains to be checked.", request.question)
+        } else {
+            request.question.clone()
+        };
         let payload = json!({"question":question,"history":history.iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),"sources":sources,"thinking":request.thinking});
         let handle = app_handle.clone();
         let id = request.request_id.clone();
@@ -210,7 +243,7 @@ pub async fn ask_case_chat(
             }
         }
     };
-    let message = store::append(
+    let mut message = store::append(
         &pool,
         &conversation,
         "assistant",
@@ -219,6 +252,7 @@ pub async fn ask_case_chat(
         json!(warnings),
     )
     .await?;
+    message["canContinue"] = json!(can_continue);
     pool.close().await;
     Ok(json!({"conversationId":conversation,"message":message}))
 }

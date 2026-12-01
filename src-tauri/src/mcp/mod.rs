@@ -2,7 +2,7 @@
 mod settings;
 #[cfg(test)]
 mod tests;
-mod tools;
+pub(crate) mod tools;
 mod transport;
 
 use serde::Serialize;

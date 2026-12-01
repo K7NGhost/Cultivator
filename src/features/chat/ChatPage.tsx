@@ -28,6 +28,7 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
   const [stage, setStage] = useState("all");
   const [semantic, setSemantic] = useState(true);
   const [thinking, setThinking] = useState(false);
+  const [toolLimit, setToolLimit] = useState(() => { try { return localStorage.getItem("cultivator.chat.toolLimit") || "100"; } catch { return "100"; } });
   const [sidebar, setSidebar] = useState(true);
   const [qwenReady, setQwenReady] = useState(false);
   const [bgeReady, setBgeReady] = useState(false);
@@ -93,14 +94,17 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
     finally { if (alive.current && version === historyVersion.current) setLoadingHistory(false); }
   }
   function newChat() { historyVersion.current++; setLoadingHistory(false); setConversation(null); setMessages([]); setSelected(null); setError(""); setQuestion(""); }
-  async function send() {
-    if (!database || request.current || busy || loadingHistory || !question.trim() || !qwenReady || !listening) return;
+  async function send(continueInvestigation = false) {
+    if (!database || request.current || busy || loadingHistory || (!continueInvestigation && !question.trim()) || !qwenReady || !listening) return;
     if (new TextEncoder().encode(question).length > 4096) { setError("Keep the question within 4096 UTF-8 bytes."); return; }
-    const id = crypto.randomUUID(); const body = question.trim(); request.current = id; draft.current = ""; follow.current = true;
+    const maxToolCalls = Number(toolLimit);
+    if (!Number.isInteger(maxToolCalls) || maxToolCalls < 10 || maxToolCalls > 500) { setError("Choose a tool-call safety ceiling from 10 to 500."); return; }
+    try { localStorage.setItem("cultivator.chat.toolLimit", toolLimit); } catch { /* preference storage is optional */ }
+    const id = crypto.randomUUID(); const body = continueInvestigation ? "Continue investigating" : question.trim(); request.current = id; draft.current = ""; follow.current = true;
     setBusy(true); setError(""); setQuestion(""); setSelected(null); setPhase("Searching case evidence");
     setMessages(previous => [...previous, { id: `${id}-user`, role: "user", body, sources: [], warnings: [] }, { id, role: "assistant", body: "", sources: [], warnings: [] }]);
     try {
-      const result = await invoke<ChatReply>("ask_case_chat", { request: { database, requestId: id, conversationId: conversation, question: body, stage: stage === "all" ? null : Number(stage), semantic, thinking } });
+      const result = await invoke<ChatReply>("ask_case_chat", { request: { database, requestId: id, conversationId: conversation, question: body, stage: stage === "all" ? null : Number(stage), semantic, thinking, maxToolCalls, continueInvestigation } });
       if (!alive.current || request.current !== id) return;
       if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null; }
       setConversation(result.conversationId); setMessages(previous => previous.map(message => message.id === id ? result.message : message));
@@ -143,6 +147,7 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
                 {message.body ? <ChatAnswer text={message.body} sources={message.sources} select={setSelected} /> : <div className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-3.5 animate-spin" />{phase || "Preparing response"}</div>}
                 {message.warnings.map((warning, i) => <p key={i} className="mt-2 text-xs text-amber-700 dark:text-amber-400">{warning}</p>)}
                 {message.sources.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Evidence citations">{message.sources.map(source => <button key={source.id} className="max-w-60 truncate rounded-md border px-2 py-1.5 text-left text-[11px] hover:bg-muted" title={source.source} onClick={() => setSelected(source)}><span className="mr-1 font-medium text-primary">{source.id}</span>{source.label || source.source.split(/[\\/]/).pop() || "Evidence"}</button>)}</div>}
+                {message.canContinue && message.id === messages[messages.length - 1]?.id && <Button type="button" size="sm" variant="outline" className="mt-3" disabled={busy || loadingHistory || !qwenReady || !listening} onClick={() => void send(true)}>Continue investigating</Button>}
                 {message.body && <Button size="icon-xs" variant="ghost" className="mt-2 text-muted-foreground" aria-label="Copy response" onClick={async () => { try { await navigator.clipboard.writeText(message.body); setCopied(message.id); } catch (error) { setError(String(error)); } }}>{copied === message.id ? <Check className="size-3" /> : <Copy className="size-3" />}</Button>}
               </>}
             </article>)}
@@ -157,7 +162,8 @@ function ChatSession({ database, caseName }: { database: string | null; caseName
             <div className="flex flex-wrap items-center gap-3">
               <select aria-label="Chat evidence scope" className="max-w-40 rounded-sm border bg-background px-2 py-1 text-[11px]" value={stage} disabled={busy} onChange={event => setStage(event.target.value)}><option value="all">All indexed evidence</option><option value="1">Artifacts</option><option value="2">File contents</option><option value="0">Filesystem metadata</option><option value="3">Images (CLIP)</option></select>
               <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={semantic || stage === "3"} disabled={busy || stage === "3"} onChange={event => setSemantic(event.target.checked)} />Semantic retrieval</label>
-              <label title="Spend more time reasoning before answering. Uses a bounded thinking budget and may include fewer evidence excerpts." className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={thinking} disabled={busy} onChange={event => setThinking(event.target.checked)} />Thinking mode</label>
+              <label title="Add extra reasoning to the final answer. Investigation tool choices already use bounded private reasoning." className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={thinking} disabled={busy} onChange={event => setThinking(event.target.checked)} />Thinking mode</label>
+              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground" title="Pause and save progress after this many investigation steps per run.">Call ceiling<input aria-label="Investigation call safety ceiling" type="number" min={10} max={500} step={1} value={toolLimit} disabled={busy} onChange={event => setToolLimit(event.target.value)} className="w-16 rounded-sm border bg-background px-2 py-1" /></label>
               {busy ? <Button type="button" size="icon-sm" variant="outline" className="ml-auto rounded-full" aria-label="Stop response" onClick={() => { if (request.current) { setPhase("Stopping response"); void stopChat(request.current).catch(error => setError(String(error))); } }}><Square className="size-3.5" /></Button> : <Button size="icon-sm" type="submit" className="ml-auto rounded-full" aria-label="Send question" disabled={!database || !qwenReady || !listening || loadingHistory || !question.trim()}><ArrowUp className="size-4" /></Button>}
             </div>
           </form>

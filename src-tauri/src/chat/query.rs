@@ -249,7 +249,7 @@ impl QueryPlan {
         let codes = current
             .iter()
             .chain(words(previous).iter())
-            .any(|word| CODES.contains(&word.as_str()));
+            .any(|word| CODES[2..].contains(&word.as_str()));
         let images = current.iter().chain(words(previous).iter()).any(|word| {
             [
                 "image",
@@ -372,12 +372,12 @@ mod tests {
             history.push(json!({"role":"user","body":question}));
         }
         let plan = QueryPlan::new("try again", &history);
-        assert!(plan.focused.unwrap().contains("coupon"));
+        assert!(plan.focused.unwrap().contains("fr.vestiairecollective"));
         history.push(json!({"role":"user","body":"try again"}));
         assert!(QueryPlan::new("try again", &history)
             .focused
             .unwrap()
-            .contains("coupon"));
+            .contains("fr.vestiairecollective"));
     }
 
     #[test]
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn codes_rank_above_deep_links_and_unrelated_codebook_records() {
-        let plan = QueryPlan::new("do you not see any code?", &history());
+        let plan = QueryPlan::new("Find a promotional code for that app", &history());
         let code = json!({"body":"FCM Dump\n{\"package\":\"fr.vestiairecollective\",\"value\":\"Your exclusive code WELCOMEVC\"}"});
         let uri = json!({"body":"FCM Dump\n{\"package\":\"fr.vestiairecollective\",\"value\":\"vestiaire://action/sell\"}"});
         let other = json!({"body":"Codebook setup code for another application"});

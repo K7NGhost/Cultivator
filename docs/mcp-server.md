@@ -37,7 +37,7 @@ reach this loopback endpoint without a separate user-configured bridge.
 | `search_index` | Tantivy keyword search with category, offset and page size |
 | `search_semantic` | BGE/LanceDB search using existing vectors and downloaded models |
 | `retrieve_evidence` | Chat's hybrid retrieval, ranking, SQLite provenance checks and optional CLIP image retrieval, without Qwen generation |
-| `list_artifacts` | Cached metadata from the latest completed artifact parser jobs, with search and pagination |
+| `list_artifacts` | Metadata and table columns from the latest completed artifact parser jobs; literal substring search across labels, paths and field names, with pagination |
 | `read_artifact` | Original artifact payload in bounded JSON text chunks |
 
 Call `case_status` first. Pass its `caseId` to every case tool. For example:

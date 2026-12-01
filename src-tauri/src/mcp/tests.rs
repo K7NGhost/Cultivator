@@ -307,7 +307,7 @@ fn tools_reuse_case_services_and_reject_stale_scopes_and_disabled_semantic_acces
         let path = folder.path().join("case.sqlite").to_string_lossy().into_owned();
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path).create_if_missing(true)).await.unwrap();
         sqlx::raw_sql("CREATE TABLE plugin_jobs(id TEXT PRIMARY KEY,datasource_id TEXT,plugin_id TEXT,status TEXT,started_at TEXT); CREATE TABLE plugin_results(id TEXT PRIMARY KEY,job_id TEXT,plugin_id TEXT,datasource_id TEXT,file_path TEXT,result_kind TEXT,label TEXT,payload TEXT,created_at TEXT); INSERT INTO plugin_jobs VALUES('job','phone','parser','complete','2026');").execute(&pool).await.unwrap();
-        let payload = json!({"kind":"custom_table","table":{"name":"Messages","columns":[{"key":"message","label":"Message"}],"rows":[{"message":"Antiques code TESTCODE"}]}});
+        let payload = json!({"kind":"custom_table","table":{"name":"Messages","columns":[{"key":"message","label":"Message"},{"key":"zone","label":"Provisioning Zone"}],"rows":[{"message":"Antiques code TESTCODE"}]}});
         sqlx::query("INSERT INTO plugin_results VALUES('record','job','parser','phone','/messages.db','custom_table','Messages',?,'2026')").bind(payload.to_string()).execute(&pool).await.unwrap();
         configure_case_indexer(Some(path.clone()), options.clone()).unwrap();
         let current = invoke("case_status", json!({})).await.unwrap();
@@ -315,6 +315,8 @@ fn tools_reuse_case_services_and_reject_stale_scopes_and_disabled_semantic_acces
         let catalog = invoke("list_artifacts", json!({"caseId":id,"query":"messages","limit":1})).await.unwrap();
         assert_eq!(catalog["data"]["total"], 1);
         assert_eq!(catalog["data"]["items"][0]["id"], "record");
+        let fields = invoke("list_artifacts", json!({"caseId":id,"query":"Provisioning Zone","limit":1})).await.unwrap();
+        assert_eq!(fields["data"]["items"][0]["id"], "record");
         let chunk = invoke("read_artifact", json!({"caseId":id,"artifactId":"record"})).await.unwrap();
         assert_eq!(chunk["data"]["text"], payload.to_string());
         assert_eq!(chunk["data"]["artifactId"], "record");

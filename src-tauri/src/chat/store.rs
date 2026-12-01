@@ -16,14 +16,16 @@ pub(super) async fn open(database: &str) -> Result<SqlitePool, String> {
         .connect_with(options)
         .await
         .map_err(|e| e.to_string())?;
-    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,title TEXT,updated_at TEXT); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,conversation_id TEXT,role TEXT,body TEXT,sources TEXT,warnings TEXT,created_at TEXT); CREATE INDEX IF NOT EXISTS chat_messages_conversation ON messages(conversation_id,created_at);")
+    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,title TEXT,updated_at TEXT); CREATE TABLE IF NOT EXISTS investigations(conversation_id TEXT PRIMARY KEY,payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,conversation_id TEXT,role TEXT,body TEXT,sources TEXT,warnings TEXT,created_at TEXT); CREATE INDEX IF NOT EXISTS chat_messages_conversation ON messages(conversation_id,created_at);")
         .execute(&pool).await.map_err(|e|e.to_string())?;
     Ok(pool)
 }
 
 pub(super) async fn messages(pool: &SqlitePool, id: &str) -> Result<Vec<Value>, String> {
     let rows=sqlx::query("SELECT * FROM (SELECT rowid AS ordinal,id,role,body,sources,warnings,created_at FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT 200) ORDER BY ordinal").bind(id).fetch_all(pool).await.map_err(|e|e.to_string())?;
-    Ok(rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"role":r.get::<String,_>("role"),"body":r.get::<String,_>("body"),"sources":serde_json::from_str::<Value>(&r.get::<String,_>("sources")).unwrap_or(json!([])),"warnings":serde_json::from_str::<Value>(&r.get::<String,_>("warnings")).unwrap_or(json!([])),"createdAt":r.get::<String,_>("created_at")})).collect())
+    let paused = super::investigation::load(pool, id).await?.is_some();
+    let last = rows.last().map(|r| r.get::<String, _>("id"));
+    Ok(rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"role":r.get::<String,_>("role"),"body":r.get::<String,_>("body"),"sources":serde_json::from_str::<Value>(&r.get::<String,_>("sources")).unwrap_or(json!([])),"warnings":serde_json::from_str::<Value>(&r.get::<String,_>("warnings")).unwrap_or(json!([])),"canContinue":paused && last.as_deref()==Some(r.get::<String,_>("id").as_str()) && r.get::<String,_>("role")=="assistant","createdAt":r.get::<String,_>("created_at")})).collect())
 }
 
 pub(super) async fn append(
@@ -90,6 +92,11 @@ pub async fn delete_case_chat(database: String, conversation_id: String) -> Resu
     super::ensure_case(&database)?;
     let pool = open(&database).await?;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM investigations WHERE conversation_id=?")
+        .bind(&conversation_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM messages WHERE conversation_id=?")
         .bind(&conversation_id)
         .execute(&mut *tx)
