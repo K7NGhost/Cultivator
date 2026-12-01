@@ -2693,9 +2693,9 @@ dependencies = [
 
 [[package]]
 name = "inodex"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "272544dcbebf6b929282487bbfefa242a239269fd81ccaf58e5c223e4c443e5b"
+checksum = "4c104025b563e31b111513c575fd8e4521262b7d837da463017299dd5ae10753"
 dependencies = [
  "adler2",
  "aes 0.8.4",

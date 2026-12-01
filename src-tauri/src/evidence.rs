@@ -205,7 +205,10 @@ fn walk(
             let evidence_path = format!("{original}/{}", entry.name);
             let child = relative.join(&entry.name);
             let metadata = filesystem.metadata(entry.id).map_err(|e| e.to_string())?;
-            if destination.is_some() {
+            let readable = matches!(entry.kind, FileKind::Directory | FileKind::File);
+            // Links and special files are manifest-only: their original names never
+            // become Windows paths and cannot collide with staged working copies.
+            if destination.is_some() && readable {
                 validate_name(&entry.name)?;
                 if !names.insert(entry.name.to_lowercase()) {
                     return Err(format!(
@@ -214,7 +217,6 @@ fn walk(
                 }
             }
             let local = destination.unwrap_or(host_root).join(&child);
-            let readable = matches!(entry.kind, FileKind::Directory | FileKind::File);
             serde_json::to_writer(
                 &mut *manifest,
                 &serde_json::json!({
@@ -707,6 +709,64 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../inodex/tests/fixtures/layers")
             .join(name)
+    }
+    #[test]
+    #[ignore = "requires CULTIVATOR_QNX6_IMAGE real test image"]
+    fn qnx6_real_image_import_and_lazy_read() {
+        let image = PathBuf::from(std::env::var("CULTIVATOR_QNX6_IMAGE").unwrap());
+        let case = tempfile::tempdir().unwrap();
+        let mut input = request(case.path(), &image, "diskImage");
+        input.partition = Some(1);
+        let result = import(input, &mut control()).unwrap();
+        assert_eq!(result.files, 18038);
+        let records: Vec<serde_json::Value> = fs::read_to_string(&result.manifest_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for name in ["CC", "cc"] {
+            let path = format!("/usr/qnx641/host/qnx6/x86/usr/bin/{name}");
+            let record = records.iter().find(|r| r["evidencePath"] == path).unwrap();
+            assert_eq!(record["metadata"]["kind"], "symlink");
+            assert!(
+                record["localPath"].is_null(),
+                "links must remain metadata-only"
+            );
+        }
+        let entries = indexed_entries(Path::new(&result.paths[0]), true)
+            .unwrap()
+            .unwrap();
+        let diskroot = entries
+            .iter()
+            .find(|e| e.evidence_path == "/.diskroot")
+            .unwrap();
+        let host = diskroot.local_path.as_ref().unwrap();
+        assert!(!host.exists(), "import must not eagerly extract contents");
+        let bytes = fs::read(ensure_local(host, &AtomicBool::new(false)).unwrap()).unwrap();
+        assert_eq!(bytes, b"mount=/\n");
+        let library = entries
+            .iter()
+            .find(|e| e.evidence_path == "/opt/mozilla/firefox/bin/components/libgklayout.so")
+            .unwrap();
+        let library_bytes = fs::read(
+            ensure_local(
+                library.local_path.as_ref().unwrap(),
+                &AtomicBool::new(false),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&library_bytes)),
+            "641ef80e8a496bc8afa5aba301d001b5aca40f0c4e389d6c9ad7255eac764b37"
+        );
+        assert!(entries.iter().any(|e| e.evidence_path.starts_with("/etc/")));
+        println!(
+            "QNX6 imported {} files; lazy /.diskroot read: {} bytes",
+            result.files,
+            bytes.len()
+        );
     }
     #[test]
     fn logical_import_preserves_host_paths_and_companion_files() {
