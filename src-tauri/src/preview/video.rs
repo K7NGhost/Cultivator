@@ -1,5 +1,77 @@
 use super::{FileFormatDetail, FileFormatPreview};
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoIntegrity {
+    available_bytes: u64,
+    expected_bytes: u64,
+}
+
+#[tauri::command]
+pub async fn prepare_video_preview(
+    app: tauri::AppHandle,
+    path: String,
+    archive_path: Option<String>,
+    archive_member: Option<String>,
+) -> Result<VideoPreview, String> {
+    use tauri::Manager;
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("video-previews");
+    tokio::task::spawn_blocking(move || {
+        let mut preview = VideoPreview {
+            path,
+            incomplete: None,
+            segments: Vec::new(),
+            notice: None,
+        };
+        let inspect = |path: &str| -> Result<Option<VideoIntegrity>, String> {
+            let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            super::video_integrity::incomplete_mp4_size(&mut file)
+                .map(|result| {
+                    result.map(|(available_bytes, expected_bytes)| VideoIntegrity {
+                        available_bytes,
+                        expected_bytes,
+                    })
+                })
+                .map_err(|e| e.to_string())
+        };
+        preview.incomplete = inspect(&preview.path)?;
+        if preview.incomplete.is_some() {
+            if let (Some(archive), Some(member)) = (archive_path, archive_member) {
+                match super::video_segments::assemble_zip(
+                    std::path::Path::new(&preview.path),
+                    std::path::Path::new(&archive),
+                    &member,
+                    &cache,
+                ) {
+                    Ok(Some((path, segments))) => {
+                        preview.path = path.to_string_lossy().into_owned();
+                        preview.segments = segments;
+                        preview.incomplete = inspect(&preview.path)?;
+                    }
+                    Ok(None) => {}
+                    Err(error) => preview.notice = Some(error),
+                }
+            }
+        }
+        Ok(preview)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPreview {
+    path: String,
+    incomplete: Option<VideoIntegrity>,
+    segments: Vec<String>,
+    notice: Option<String>,
+}
+
 pub fn preview(path: &str, bytes: &[u8]) -> Option<FileFormatPreview> {
     let brand = mp4_major_brand(bytes)?;
 

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useNavigate } from "react-router-dom";
@@ -23,7 +23,6 @@ import {
   RefreshCw,
   Video,
 } from "lucide-react";
-import ReactPlayer from "react-player";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,13 +34,6 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCases } from "@/features/cases";
 import {
@@ -81,6 +73,7 @@ import { GalleryPrefetch, galleryPrefetchRange } from "../services/galleryPrefet
 import { clearPreparedThumbnails, prepareThumbnail, useThumbnailEpoch } from "../services/preparedThumbnails";
 
 const MediaImageViewer = lazy(() => import("../components/MediaImageViewer"));
+const MediaVideoViewer = lazy(() => import("../components/MediaVideoViewer"));
 
 type GalleryClassification = {
   showFaceBoxes: boolean;
@@ -158,7 +151,6 @@ export function MediaPage() {
     videos: [],
   });
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
-  const [playerItem, setPlayerItem] = useState<MediaItem | null>(null);
   const [viewer, setViewer] = useState<{ item: MediaItem; context: string } | null>(null);
   const [dataSources, setDataSources] = useState<DataSourceRecord[]>([]);
   const [selectedDataSourceId, setSelectedDataSourceId] = useState<string | null>(
@@ -286,7 +278,7 @@ export function MediaPage() {
     if (!activeCase) {
       setGallery({ photos: [], videos: [] });
       setSelectedItem(null);
-      setPlayerItem(null);
+      setViewer(null);
       setError(null);
       setFileViewPages({ image: null, video: null });
       return;
@@ -296,7 +288,7 @@ export function MediaPage() {
       setGallery({ photos: [], videos: [] });
       setFileViewPages({ image: null, video: null });
       setSelectedItem(null);
-      setPlayerItem(null);
+      setViewer(null);
       setError(null);
       setIsLoading(false);
       return;
@@ -353,16 +345,7 @@ export function MediaPage() {
 
           return mediaGallery.photos[0] ?? mediaGallery.videos[0] ?? null;
         });
-        setPlayerItem((currentItem) => {
-          if (
-            currentItem &&
-            mediaGallery.videos.some((item) => item.path === currentItem.path)
-          ) {
-            return currentItem;
-          }
-
-          return null;
-        });
+        setViewer(current => current?.item.mediaType === "video" && !mediaGallery.videos.some(item => item.path === current.item.path) ? null : current);
       })
       .catch((caughtError) => {
         if (!isCurrent) {
@@ -372,7 +355,7 @@ export function MediaPage() {
         setError(getErrorMessage(caughtError));
         setGallery({ photos: [], videos: [] });
         setSelectedItem(null);
-        setPlayerItem(null);
+        setViewer(null);
         setFileViewPages({ image: null, video: null });
       })
       .finally(() => {
@@ -391,8 +374,12 @@ export function MediaPage() {
         !selectedItem || selectedItem.metadataLoaded) return;
     let current = true;
     loadMediaDetails(activeCase.databasePath, selectedDataSourceId, selectedItem.path)
-      .then((item) => { if (current) setSelectedItem(previous => previous?.path === item.path
-        ? { ...item, stackSize: previous.stackSize, metadata: [...item.metadata, ...previous.metadata.filter(field => field.label === "Hashset hit")] } : previous); })
+      .then((item) => {
+        if (!current) return;
+        setSelectedItem(previous => previous?.path === item.path
+          ? { ...item, stackSize: previous.stackSize, metadata: [...item.metadata, ...previous.metadata.filter(field => field.label === "Hashset hit")] } : previous);
+        setViewer(previous => previous?.item.path === item.path ? { ...previous, item } : previous);
+      })
       .catch((error) => { if (current) setError(getErrorMessage(error)); });
     return () => { current = false; };
   }, [activeCase, selectedDataSourceId, mediaSource, selectedItem]);
@@ -406,7 +393,7 @@ export function MediaPage() {
     setSelectedItem(item);
 
     if (item.mediaType === "video") {
-      setPlayerItem(item);
+      setViewer({ item, context: classificationContext });
     }
   };
   const fetchPage = useCallback((type: "image" | "video", offset: number) => {
@@ -655,9 +642,10 @@ export function MediaPage() {
       </Tabs>
 
       {galleryActive && viewer?.context === classificationContext && <Suspense fallback={null}>
-        <MediaImageViewer key={viewer.item.path} item={viewer.item} onClose={() => setViewer(null)} />
+        {viewer.item.mediaType === "video"
+          ? <MediaVideoViewer key={viewer.item.path} item={viewer.item} onClose={() => setViewer(null)} />
+          : <MediaImageViewer key={viewer.item.path} item={viewer.item} onClose={() => setViewer(null)} />}
       </Suspense>}
-      <VideoPlayerSheet item={galleryActive ? playerItem : null} onOpenChange={setPlayerItem} />
     </div>
   );
 }
@@ -1054,68 +1042,6 @@ async function revealMediaItemPath(item: MediaItem) {
   } catch (error) {
     console.error(`Failed to reveal ${item.path}`, error);
   }
-}
-
-function VideoPlayerSheet({
-  item,
-  onOpenChange,
-}: {
-  item: MediaItem | null;
-  onOpenChange: (item: MediaItem | null) => void;
-}) {
-  const [prepared, setPrepared] = useState<{ path: string; source: string } | null>(null);
-  useEffect(() => {
-    let active = true;
-    if (item) void invoke<string>("ensure_evidence_file", { path: item.mediaPath }).then((path) => {
-      if (active) setPrepared({ path: item.mediaPath, source: convertFileSrc(path) });
-    }).catch(console.error);
-    return () => { active = false; };
-  }, [item?.mediaPath]);
-  const source = item && prepared?.path === item.mediaPath ? prepared.source : "";
-
-  return (
-    <Sheet
-      open={Boolean(item)}
-      onOpenChange={(isOpen) => {
-        if (!isOpen) {
-          onOpenChange(null);
-        }
-      }}
-    >
-      <SheetContent
-        side="bottom"
-        className="h-[min(72vh,42rem)] gap-0 p-0"
-        aria-describedby="video-player-description"
-      >
-        <SheetHeader className="h-10 shrink-0 flex-row items-center gap-2 border-b px-2 py-0">
-          <Video className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          <div className="min-w-0 flex-1">
-            <SheetTitle className="truncate text-xs font-medium">
-              {item?.name ?? "Video Player"}
-            </SheetTitle>
-            <SheetDescription
-              id="video-player-description"
-              className="truncate text-[11px]"
-            >
-              {item?.path ?? "No video selected"}
-            </SheetDescription>
-          </div>
-        </SheetHeader>
-        <div className="min-h-0 flex-1 bg-black">
-          {item ? (
-            <ReactPlayer
-              src={source}
-              controls
-              playing
-              width="100%"
-              height="100%"
-              style={{ backgroundColor: "black" }}
-            />
-          ) : null}
-        </div>
-      </SheetContent>
-    </Sheet>
-  );
 }
 
 function useElementSize<T extends HTMLElement>() {

@@ -2597,6 +2597,7 @@ pub fn run() {
             chat::store::delete_case_chat,
             evidence::import_evidence,
             evidence::ensure_evidence_file,
+            preview::video::prepare_video_preview,
             evidence::cancel_evidence_import,
             evidence::inspect_evidence_image,
             evidence::commit_evidence_import,

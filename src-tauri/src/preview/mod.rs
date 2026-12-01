@@ -6,6 +6,8 @@ pub mod image;
 pub mod strings;
 pub mod text;
 pub mod video;
+mod video_integrity;
+mod video_segments;
 
 pub use text::{
     open as open_text_preview_impl, preview as read_text_preview_impl,
