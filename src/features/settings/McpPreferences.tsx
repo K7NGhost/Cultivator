@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { defaultMcpConfig, getMcpStatus, mcpClientConfiguration, rotateMcpToken, saveMcpSettings, startMcp, stopMcp, type McpConfig, type McpStatus } from "./mcpSettings";
+import { defaultMcpConfig, getMcpStatus, mcpClientConfiguration, saveMcpSettings, startMcp, stopMcp, type McpConfig, type McpStatus } from "./mcpSettings";
 
 export function McpPreferences() {
   const [status, setStatus] = useState<McpStatus>();
@@ -10,7 +10,6 @@ export function McpPreferences() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [showToken, setShowToken] = useState(false);
   const [showConfiguration, setShowConfiguration] = useState(false);
   const mounted = useRef(true);
   const loaded = useRef(false);
@@ -50,7 +49,7 @@ export function McpPreferences() {
   return <section className="grid gap-3 text-xs" aria-label="MCP server">
     <div className="flex items-center justify-between border-b pb-1"><h2 className="font-medium">MCP server</h2><span className={status?.running ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}>{status?.running ? "Running" : "Stopped"}</span></div>
     <p className="text-muted-foreground">Connect an external AI client to the open case using Streamable HTTP. Tools provide keyword and semantic search, verified evidence references, artifact metadata, and original artifact data.</p>
-    <p className="text-muted-foreground">Local connections only (127.0.0.1), with a required bearer token. Tools read evidence and reuse existing indexes; they do not run parsers or download models. Cultivator must remain open.</p>
+    <p className="text-muted-foreground">Local connections only (127.0.0.1). No authentication or access token is required. Tools read evidence and reuse existing indexes; they do not run parsers or download models. Cultivator must remain open.</p>
     {!native && <p role="status">MCP controls are available in the Cultivator desktop app.</p>}
     {native && !status && !error && <p role="status">Loading MCP settings…</p>}
     <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void act(() => saveMcpSettings(draft), status?.running ? "MCP settings saved and server restarted." : "MCP settings saved.", true); }}>
@@ -70,11 +69,7 @@ export function McpPreferences() {
     <div className="grid gap-2 rounded-sm border p-3">
       <label className="grid gap-1">Endpoint<Input aria-label="MCP endpoint" className="h-8 text-xs" readOnly value={status?.endpoint ?? ""} /></label>
       <p className="break-all text-muted-foreground">Active case: {status?.database ?? "No case open. Open a case to make its evidence available."}</p>
-      <label className="grid gap-1">Bearer token<Input aria-label="MCP bearer token" autoComplete="off" className="h-8 font-mono text-xs" readOnly type={showToken ? "text" : "password"} value={status?.token ?? ""} /></label>
-      <div className="flex flex-wrap gap-2"><Button size="xs" type="button" variant="outline" disabled={!ready} onClick={() => setShowToken(!showToken)}>{showToken ? "Hide token" : "Reveal token"}</Button>
-        <Button size="xs" type="button" variant="outline" disabled={!ready} onClick={() => void copy(status!.token, "Token")}>Copy token</Button>
-        <Button size="xs" type="button" variant="outline" disabled={!ready || busy || changed} onClick={() => void act(rotateMcpToken, "Access token replaced. Update connected clients with the new token.")}>Regenerate token</Button></div>
-      <p className="text-muted-foreground">Use the endpoint and an Authorization: Bearer header in your MCP client. Regenerating the token disconnects existing requests. Anyone with the token can read the active case through these tools.</p>
+      <p className="text-muted-foreground">Use this endpoint in your MCP client. No sign-in or Authorization header is needed.</p>
       <div className="flex flex-wrap gap-2"><Button size="xs" type="button" variant="outline" disabled={!ready} onClick={() => void copy(mcpClientConfiguration(status!), "Client configuration")}>Copy client configuration</Button>
         <Button size="xs" type="button" variant="ghost" disabled={!ready} onClick={() => setShowConfiguration(!showConfiguration)}>{showConfiguration ? "Hide configuration" : "Show configuration"}</Button></div>
       {showConfiguration && status && <pre aria-label="MCP client configuration" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-muted/30 p-2 font-mono text-[11px] select-text">{mcpClientConfiguration(status)}</pre>}

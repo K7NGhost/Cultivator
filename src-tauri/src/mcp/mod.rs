@@ -32,7 +32,6 @@ impl Default for Control {
             path: None,
             saved: settings::Saved {
                 config: Config::default(),
-                token: String::new(),
             },
             running: None,
             error: None,
@@ -51,7 +50,6 @@ pub struct Status {
     running: bool,
     config: Config,
     endpoint: String,
-    token: String,
     database: Option<String>,
     error: Option<String>,
 }
@@ -66,7 +64,6 @@ impl Control {
             running: self.running.as_ref().is_some_and(|r| !r.task.is_finished()),
             config: self.saved.config.clone(),
             endpoint: self.saved.config.endpoint(),
-            token: self.saved.token.clone(),
             database: crate::indexing::case_indexer_status().database,
             error: failure.or_else(|| self.error.clone()),
         }
@@ -101,11 +98,7 @@ impl Control {
                     )
                 })?;
         let cancel = CancellationToken::new();
-        let router = transport::router(
-            self.saved.config.clone(),
-            self.saved.token.clone(),
-            cancel.clone(),
-        );
+        let router = transport::router(self.saved.config.clone(), cancel.clone());
         let error = Arc::new(Mutex::new(None));
         let failure = error.clone();
         let shutdown = cancel.clone();
@@ -183,38 +176,12 @@ pub async fn mcp_save_settings(
         .path
         .clone()
         .ok_or("MCP settings are not initialized yet")?;
-    let next = settings::Saved {
-        config,
-        token: control.saved.token.clone(),
-    };
+    let next = settings::Saved { config };
     settings::save(&path, &next).await?;
     let restart = control.status().running;
     control.stop().await;
     control.saved = next;
     control.error = None;
-    if restart {
-        if let Err(error) = control.start().await {
-            control.error = Some(error.clone());
-            return Err(error);
-        }
-    }
-    Ok(control.status())
-}
-#[tauri::command]
-pub async fn mcp_rotate_token(service: tauri::State<'_, Service>) -> Result<Status, String> {
-    let mut control = service.control.lock().await;
-    let path = control
-        .path
-        .clone()
-        .ok_or("MCP settings are not initialized yet")?;
-    let next = settings::Saved {
-        config: control.saved.config.clone(),
-        token: settings::new_token(),
-    };
-    settings::save(&path, &next).await?;
-    let restart = control.status().running;
-    control.stop().await;
-    control.saved = next;
     if restart {
         if let Err(error) = control.start().await {
             control.error = Some(error.clone());

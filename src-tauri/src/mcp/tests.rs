@@ -50,10 +50,12 @@ fn rpc(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
 }
 
-#[tokio::test]
-async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_origin_protection() {
-    let token = settings::new_token();
-    let router = transport::router(Config::default(), token.clone(), CancellationToken::new());
+#[test]
+fn streamable_http_works_without_authentication_and_keeps_origin_protection() {
+    let _case_lock = crate::indexing::CASE_TEST_LOCK.lock().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+    let router = transport::router(Config::default(), CancellationToken::new());
     let initialize = rpc(
         "initialize",
         json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
@@ -62,7 +64,7 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
         post(&router, None, "127.0.0.1:38473", None, initialize.clone())
             .await
             .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::OK
     );
     assert_eq!(
         post(
@@ -74,12 +76,12 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
         )
         .await
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::OK
     );
     assert_eq!(
         post(
             &router,
-            Some(&token),
+            None,
             "evil.example:38473",
             None,
             initialize.clone()
@@ -91,7 +93,7 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
     assert_eq!(
         post(
             &router,
-            Some(&token),
+            None,
             "127.0.0.1:38473",
             Some("https://evil.example"),
             initialize.clone()
@@ -100,14 +102,14 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
         .0,
         StatusCode::FORBIDDEN
     );
-    let (status, data) = post(&router, Some(&token), "127.0.0.1:38473", None, initialize).await;
+    let (status, data) = post(&router, None, "127.0.0.1:38473", None, initialize).await;
     assert_eq!(status, StatusCode::OK, "{data}");
     assert_eq!(data["result"]["serverInfo"]["name"], "cultivator");
     assert!(data["result"]["capabilities"]["tools"].is_object());
     assert_eq!(
         post(
             &router,
-            Some(&token),
+            None,
             "127.0.0.1:38473",
             None,
             json!({"jsonrpc":"2.0","method":"notifications/initialized"})
@@ -118,7 +120,7 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
     );
     let (status, modern) = post(
         &router,
-        Some(&token),
+        None,
         "127.0.0.1:38473",
         None,
         rpc(
@@ -131,7 +133,7 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
     assert_eq!(modern["result"]["tools"].as_array().unwrap().len(), 6);
     let (status, data) = post(
         &router,
-        Some(&token),
+        None,
         "localhost:38473",
         Some("http://localhost:38473"),
         rpc("tools/list", json!({})),
@@ -139,9 +141,19 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
     .await;
     assert_eq!(status, StatusCode::OK, "{data}");
     assert_eq!(data["result"]["tools"].as_array().unwrap().len(), 6);
+    let (status, data) = post(
+        &router,
+        None,
+        "localhost:38473",
+        None,
+        rpc("tools/call", json!({"name":"case_status","arguments":{}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["result"]["isError"], false, "{data}");
     let (_, data) = post(
         &router,
-        Some(&token),
+        None,
         "localhost:38473",
         None,
         rpc(
@@ -153,7 +165,7 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
     assert_eq!(data["result"]["isError"], true);
     let (_, data) = post(
         &router,
-        Some(&token),
+        None,
         "localhost:38473",
         None,
         rpc("tools/call", json!({"name":"delete_case","arguments":{}})),
@@ -162,22 +174,24 @@ async fn streamable_http_negotiates_and_lists_tools_with_authentication_and_orig
     assert_eq!(data["result"]["isError"], true);
     let oversized = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"case_status","arguments":{"query":"a".repeat(70000)}}});
     assert_eq!(
-        post(&router, Some(&token), "localhost:38473", None, oversized)
+        post(&router, None, "localhost:38473", None, oversized)
             .await
             .0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
+    });
 }
 
 #[tokio::test]
-async fn configuration_is_persisted_with_stable_tokens_and_invalid_values_are_rejected() {
+async fn configuration_is_persisted_without_tokens_and_invalid_values_are_rejected() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("mcp-settings.json");
     let first = settings::load(&path).await.unwrap();
     assert!(!first.config.auto_start);
-    assert_eq!(first.token.len(), 64);
+    let stored: Value = serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+    assert!(stored.get("token").is_none());
     let second = settings::load(&path).await.unwrap();
-    assert_eq!(first.token, second.token);
+    assert_eq!(first.config, second.config);
     let next = settings::Saved {
         config: Config {
             auto_start: true,
@@ -185,12 +199,10 @@ async fn configuration_is_persisted_with_stable_tokens_and_invalid_values_are_re
             allow_semantic: false,
             ..Config::default()
         },
-        token: settings::new_token(),
     };
     settings::save(&path, &next).await.unwrap();
     let loaded = settings::load(&path).await.unwrap();
     assert_eq!(loaded.config, next.config);
-    assert_ne!(loaded.token, first.token);
     assert!(Config {
         port: 0,
         ..Config::default()
@@ -214,6 +226,30 @@ async fn configuration_is_persisted_with_stable_tokens_and_invalid_values_are_re
 }
 
 #[tokio::test]
+async fn legacy_token_is_discarded_while_saved_preferences_are_preserved() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mcp-settings.json");
+    let config = Config {
+        port: 40001,
+        auto_start: true,
+        ..Config::default()
+    };
+    // Even an invalid legacy token must not prevent startup after this migration.
+    tokio::fs::write(
+        &path,
+        serde_json::to_vec(&json!({"config":config,"token":"obsolete"})).unwrap(),
+    )
+    .await
+    .unwrap();
+    let loaded = settings::load(&path).await.unwrap();
+    assert_eq!(loaded.config, config);
+    let stored: Value = serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+    assert!(stored.get("token").is_none());
+    assert_eq!(stored["config"]["autoStart"], true);
+    assert_eq!(stored["config"]["port"], 40001);
+}
+
+#[tokio::test]
 async fn lifecycle_starts_stops_restarts_and_reports_occupied_ports() {
     let folder = tempfile::tempdir().unwrap();
     let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -221,7 +257,6 @@ async fn lifecycle_starts_stops_restarts_and_reports_occupied_ports() {
     let mut control = Control {
         path: Some(folder.path().join("settings.json")),
         saved: settings::Saved {
-            token: settings::new_token(),
             config: Config {
                 port,
                 ..Config::default()

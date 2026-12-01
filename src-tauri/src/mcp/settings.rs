@@ -40,32 +40,27 @@ impl Config {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Saved {
     pub config: Config,
-    pub token: String,
-}
-pub(super) fn new_token() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
 }
 pub(super) async fn load(path: &Path) -> Result<Saved, String> {
     match tokio::fs::read(path).await {
         Ok(bytes) => {
-            let saved: Saved = serde_json::from_slice(&bytes).map_err(|_| {
+            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
                 "MCP settings file is invalid. Restore or remove mcp-settings.json to reset it."
                     .to_string()
             })?;
+            let legacy_token = value.get("token").is_some();
+            let saved: Saved = serde_json::from_value(value)
+                .map_err(|_| "MCP settings file is invalid.".to_string())?;
             saved.config.validate()?;
-            if saved.token.len() != 64 || !saved.token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("Invalid MCP access token in settings.".into());
+            // Preserve existing preferences while retiring the old authentication field.
+            if legacy_token {
+                save(path, &saved).await?;
             }
             Ok(saved)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let saved = Saved {
                 config: Config::default(),
-                token: new_token(),
             };
             save(path, &saved).await?;
             Ok(saved)

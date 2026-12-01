@@ -2580,7 +2580,6 @@ pub fn run() {
             mcp::mcp_start,
             mcp::mcp_stop,
             mcp::mcp_save_settings,
-            mcp::mcp_rotate_token,
             indexing::configure_case_indexer,
             indexing::case_indexer_status,
             indexing::request_case_index,

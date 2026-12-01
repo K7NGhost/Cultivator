@@ -13,17 +13,14 @@ the SDK's stateless transport. It does not provide the obsolete two-endpoint
 HTTP/SSE transport or a stdio executable.
 
 Use **Copy client configuration** for clients that accept a `mcpServers` object
-with `url` and `headers`. For clients with a different configuration format,
-enter the endpoint and the `Authorization: Bearer <token>` header manually:
+with a `url`. No authentication, token, or Authorization header is required.
+For clients with a different configuration format, enter the endpoint manually:
 
 ```json
 {
   "mcpServers": {
     "cultivator": {
-      "url": "http://127.0.0.1:38473/mcp",
-      "headers": {
-        "Authorization": "Bearer <token copied from Settings>"
-      }
+      "url": "http://127.0.0.1:38473/mcp"
     }
   }
 }
@@ -76,19 +73,20 @@ partial results with warnings; requests never download models or start indexing.
 
 ## Access and performance
 
-The listener binds only IPv4 loopback. Every request requires a randomly
-generated bearer token; Host and Origin validation is handled by the SDK with
+The listener binds only IPv4 loopback and requires no authentication. Host and
+Origin validation is handled by the SDK with
 an explicit local allowlist. Request bodies are limited to 64 KiB. There are no
 tools for modifying evidence, running SQL, tagging records, importing evidence,
 or controlling parser jobs. Artifact metadata retrieval may update Cultivator's
 derived catalog cache, just as opening the Artifacts page does.
 
-Settings and the token are saved in `mcp-settings.json` in Cultivator's application
-data directory. The token is hidden in Settings until revealed; copying a client
-configuration includes it. **Regenerate token** saves a new token and restarts
-a running listener, cancelling current requests. Update connected clients after
-rotation. Tokens grant access to whichever case is currently open; clients must
-still supply its current scope ID.
+Settings are saved in `mcp-settings.json` in Cultivator's application data
+directory. Older settings files are migrated automatically: the obsolete token
+is removed while port, startup and query preferences are preserved. Copied client
+configurations contain only the endpoint. Existing clients may remove their old
+Authorization header. Case tools still require the current `caseId` to avoid
+returning results from a previously selected case; this is a context identifier,
+not an authentication credential.
 
 The default limit is two concurrent evidence queries, with a 120-second timeout.
 Configure one to four queries and a 10–300 second timeout. Accepted queries notify

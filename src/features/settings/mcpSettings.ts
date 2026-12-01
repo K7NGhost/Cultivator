@@ -12,7 +12,6 @@ export interface McpStatus {
   running: boolean;
   config: McpConfig;
   endpoint: string;
-  token: string;
   database: string | null;
   error: string | null;
 }
@@ -23,7 +22,6 @@ export const getMcpStatus = () => invoke<McpStatus>("mcp_status");
 export const saveMcpSettings = (config: McpConfig) => invoke<McpStatus>("mcp_save_settings", { config });
 export const startMcp = () => invoke<McpStatus>("mcp_start");
 export const stopMcp = () => invoke<McpStatus>("mcp_stop");
-export const rotateMcpToken = () => invoke<McpStatus>("mcp_rotate_token");
-export function mcpClientConfiguration(status: Pick<McpStatus, "endpoint" | "token">): string {
-  return JSON.stringify({ mcpServers: { cultivator: { url: status.endpoint, headers: { Authorization: `Bearer ${status.token}` } } } }, null, 2);
+export function mcpClientConfiguration(status: Pick<McpStatus, "endpoint">): string {
+  return JSON.stringify({ mcpServers: { cultivator: { url: status.endpoint } } }, null, 2);
 }
