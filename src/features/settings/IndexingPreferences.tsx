@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Search } from "lucide-react";
+import { SettingsSection } from "./SettingsSection";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useLocation } from "react-router-dom";
 import { useCases } from "@/features/cases";
@@ -29,8 +31,8 @@ export function IndexingPreferences() {
   }, [location.pathname, activeCase?.databasePath]);
   const current = status?.database === activeCase?.databasePath ? status : null;
   const currentVectors=vectors?.database===activeCase?.databasePath ? vectors : undefined;
-  return <section className="grid gap-3 text-xs" aria-label="Search indexing">
-    <h2 className="border-b pb-1 font-medium">Search indexing</h2>
+  return <SettingsSection title="Search indexing" description="Background indexing, semantic search and image retrieval." icon={Search}
+    status={!activeCase ? "No case open" : current?.running || currentVectors?.running ? "Indexing..." : "Case indexes"}>
     <form className="grid gap-3" onSubmit={async event => {
       event.preventDefault();
       try {
@@ -85,5 +87,5 @@ export function IndexingPreferences() {
     <p className="text-muted-foreground">Saved indexes load with each case. Background checks keep the last completed coverage visible and only replace changed records. Completeness includes exclusions. Binary or unreadable files, files above the size limit, and artifact rows above 256 KiB are excluded from text indexing. Text supports UTF-8 and UTF-16 with a BOM; PDF, Office and OCR extraction are not included. Source paths, artifact row identities and overlapping text chunks are retained for future retrieval.</p>
     <ImageVectorPreferences database={activeCase?.databasePath} />
     {message && <p role="status" className="text-muted-foreground">{message}</p>}
-  </section>;
+  </SettingsSection>;
 }

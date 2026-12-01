@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Plug } from "lucide-react";
+import { SettingsSection } from "./SettingsSection";
 import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,8 +48,8 @@ export function McpPreferences() {
   }
   const ready = native && status?.initialized;
   const changed = !!status && JSON.stringify(draft) !== JSON.stringify(status.config);
-  return <section className="grid gap-3 text-xs" aria-label="MCP server">
-    <div className="flex items-center justify-between border-b pb-1"><h2 className="font-medium">MCP server</h2><span className={status?.running ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}>{status?.running ? "Running" : "Stopped"}</span></div>
+  return <SettingsSection title="MCP server" description="Local AI client connections and evidence query limits." icon={Plug}
+    status={<span className={status?.running ? "text-green-600 dark:text-green-400" : undefined}>{!native ? "Desktop only" : status?.running ? "Running" : status ? "Stopped" : "Loading..."}</span>}>
     <p className="text-muted-foreground">Connect an external AI client to the open case using Streamable HTTP. Tools provide keyword and semantic search, verified evidence references, artifact metadata, and original artifact data.</p>
     <p className="text-muted-foreground">Local connections only (127.0.0.1). No authentication or access token is required. Tools read evidence and reuse existing indexes; they do not run parsers or download models. Cultivator must remain open.</p>
     {!native && <p role="status">MCP controls are available in the Cultivator desktop app.</p>}
@@ -76,5 +78,5 @@ export function McpPreferences() {
     </div>
     {(error || status?.error) && <p role="alert" className="break-words text-destructive">{error || status?.error}</p>}
     <p role="status" className="min-h-4 text-muted-foreground">{busy ? "Updating MCP server…" : message}</p>
-  </section>;
+  </SettingsSection>;
 }

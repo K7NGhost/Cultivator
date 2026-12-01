@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Download as DownloadIcon } from "lucide-react";
+import { SettingsSection } from "./SettingsSection";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
@@ -50,8 +52,8 @@ export function PluginModels() {
   const active = settings?.download;
   const busy = starting || active?.running;
   return (
-    <section className="grid gap-3 text-xs" aria-label="Plugin models">
-      <h2 className="border-b pb-1 font-medium">Models</h2>
+    <SettingsSection title="Models" description="Download and manage local chat, embedding and image models." icon={DownloadIcon}
+      status={active?.running ? "Downloading..." : settings ? `${settings.models.filter(model => model.ready).length} / ${settings.models.length} ready` : error ? "Unavailable" : "Checking models..."}>
       <p className="text-muted-foreground">Download models before running plugins. Downloads are shared across cases and reused locally. OpenCLIP models include weights and configuration; plugins install their own Python dependencies.</p>
       {!settings && !error && <p role="status">Loading model status...</p>}
       {settings?.models.map(model => (
@@ -79,6 +81,6 @@ export function PluginModels() {
       </div>}
       {error && <p role="alert" className="text-destructive">{error}</p>}
       <p className="text-muted-foreground">Cancelled or interrupted downloads can be resumed. Files are checked with SHA-256 before they become available to plugins.</p>
-    </section>
+    </SettingsSection>
   );
 }
