@@ -1,5 +1,4 @@
 use super::types::{ReportCase, ReportRequest, ReportSection};
-use serde_json::Value;
 use std::io::Write;
 
 pub fn escape(value: &str) -> String {
@@ -20,6 +19,12 @@ pub fn timestamp(value: &str) -> String {
         .unwrap_or_else(|| value.to_owned())
 }
 
+/// A table cell: escaped source text, or markup the report itself built (links, thumbnails).
+pub enum Cell {
+    Text(String),
+    Markup(String),
+}
+
 pub struct HtmlReport<W: Write> {
     output: W,
 }
@@ -32,7 +37,7 @@ impl<W: Write> HtmlReport<W> {
         generated_at: &str,
         id: &str,
     ) -> Result<Self, String> {
-        write!(output, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'\"><title>{}</title><style>{}</style></head><body><header id=\"top\"><div class=\"brand\">CULTIVATOR <span>CASE REPORT</span></div><h1>{}</h1><p>{}</p><dl><dt>Report ID</dt><dd>{}</dd><dt>Prepared by</dt><dd>{}</dd><dt>Generated</dt><dd>{}</dd></dl></header><div class=\"layout\"><nav aria-label=\"Report contents\"><h2>Contents</h2>", escape(&request.title), include_str!("report.css"), escape(&request.title), escape(&case.name), escape(id), escape(&request.examiner), escape(generated_at)).map_err(|e| e.to_string())?;
+        write!(output, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:; base-uri 'none'\"><title>{}</title><style>{}</style></head><body><header id=\"top\"><div class=\"brand\">CULTIVATOR <span>CASE REPORT</span></div><h1>{}</h1><p>{}</p><dl><dt>Report ID</dt><dd>{}</dd><dt>Prepared by</dt><dd>{}</dd><dt>Generated</dt><dd>{}</dd></dl></header><div class=\"layout\"><nav aria-label=\"Report contents\"><h2>Contents</h2>", escape(&request.title), include_str!("report.css"), escape(&request.title), escape(&case.name), escape(id), escape(&request.examiner), escape(generated_at)).map_err(|e| e.to_string())?;
         for section in &request.sections {
             write!(
                 output,
@@ -42,7 +47,7 @@ impl<W: Write> HtmlReport<W> {
             )
             .map_err(|e| e.to_string())?;
         }
-        write!(output, "</nav><main><aside class=\"scope\"><strong>Report scope</strong><p>This report contains the selected sections and datasources from saved case data. Known timestamps are shown in UTC; unspecified timestamps and original record values are retained as recorded. Stored hashes are reported as recorded; generating this report does not verify or rehash source evidence. Original evidence files and media are referenced, not embedded.</p></aside>").map_err(|e| e.to_string())?;
+        write!(output, "</nav><main><aside class=\"scope\"><strong>Report scope</strong><p>This report contains the selected sections from saved case data across all datasources in the case. Known timestamps are shown in UTC; unspecified timestamps and original record values are retained as recorded. Stored hashes are reported as recorded. Artifact records are limited to rows tagged by the examiner with the selected tags. Media is limited to files with the selected classifications; copies of those files are saved in this report's media folder and linked from the media tables.</p></aside>").map_err(|e| e.to_string())?;
         if !request.notes.trim().is_empty() {
             write!(
                 output,
@@ -90,6 +95,21 @@ impl<W: Write> HtmlReport<W> {
         }
         self.output.write_all(b"</tr>").map_err(|e| e.to_string())
     }
+    pub fn cells(&mut self, cells: &[Cell]) -> Result<(), String> {
+        self.output.write_all(b"<tr>").map_err(|e| e.to_string())?;
+        for cell in cells {
+            match cell {
+                Cell::Text(text) => write!(
+                    self.output,
+                    "<td><div class=\"value\">{}</div></td>",
+                    escape(text)
+                ),
+                Cell::Markup(markup) => write!(self.output, "<td>{markup}</td>"),
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        self.output.write_all(b"</tr>").map_err(|e| e.to_string())
+    }
     pub fn end_section(&mut self, rows: u64, columns: usize) -> Result<(), String> {
         self.end_table(rows, columns)?;
         self.finish_section(rows)
@@ -105,20 +125,32 @@ impl<W: Write> HtmlReport<W> {
     pub fn finish_section(&mut self, rows: u64) -> Result<(), String> {
         write!(self.output, "<p class=\"count\">{rows} record(s) included · <a href=\"#top\">Back to top</a></p></section>").map_err(|e| e.to_string())
     }
-    pub fn artifact_contents(&mut self, groups: &[(String, u64)]) -> Result<(), String> {
+    pub fn note(&mut self, text: &str) -> Result<(), String> {
+        write!(self.output, "<p class=\"selection\">{}</p>", escape(text))
+            .map_err(|e| e.to_string())
+    }
+    /// Index of grouped tables, linking to `#{prefix}-{n}` anchors.
+    pub fn group_contents(
+        &mut self,
+        prefix: &str,
+        label: &str,
+        empty: &str,
+        groups: &[(String, u64)],
+    ) -> Result<(), String> {
         if groups.is_empty() {
-            return self
-                .output
-                .write_all(b"<p class=\"empty\">No saved records in the selected scope.</p>")
+            return write!(self.output, "<p class=\"empty\">{}</p>", escape(empty))
                 .map_err(|e| e.to_string());
         }
-        self.output
-            .write_all(b"<ul class=\"artifact-index\" aria-label=\"Artifact tables\">")
-            .map_err(|e| e.to_string())?;
+        write!(
+            self.output,
+            "<ul class=\"artifact-index\" aria-label=\"{}\">",
+            escape(label)
+        )
+        .map_err(|e| e.to_string())?;
         for (index, (name, count)) in groups.iter().enumerate() {
             write!(
                 self.output,
-                "<li><a href=\"#artifact-{}\">{}</a><span>{count} entries</span></li>",
+                "<li><a href=\"#{prefix}-{}\">{}</a><span>{count} entries</span></li>",
                 index + 1,
                 escape(name)
             )
@@ -126,16 +158,25 @@ impl<W: Write> HtmlReport<W> {
         }
         self.output.write_all(b"</ul>").map_err(|e| e.to_string())
     }
-    pub fn artifact_heading(
+    pub fn group_heading(
         &mut self,
+        prefix: &str,
         index: usize,
         name: &str,
-        datasource: &str,
-        parser: &str,
-        path: &str,
+        meta: &[(&str, String)],
         rows: u64,
     ) -> Result<(), String> {
-        write!(self.output, "<article class=\"artifact-group\" id=\"artifact-{index}\"><div class=\"artifact-heading\"><h3>{}</h3><span>{rows} entries</span></div><dl class=\"artifact-meta\"><dt>Datasource</dt><dd>{}</dd><dt>Parser</dt><dd>{}</dd><dt>Source</dt><dd>{}</dd></dl>", escape(name), escape(datasource), escape(parser), escape(path)).map_err(|e| e.to_string())
+        write!(self.output, "<article class=\"artifact-group\" id=\"{prefix}-{index}\"><div class=\"artifact-heading\"><h3>{}</h3><span>{rows} entries</span></div><dl class=\"artifact-meta\">", escape(name)).map_err(|e| e.to_string())?;
+        for (label, value) in meta {
+            write!(
+                self.output,
+                "<dt>{}</dt><dd>{}</dd>",
+                escape(label),
+                escape(value)
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        self.output.write_all(b"</dl>").map_err(|e| e.to_string())
     }
     pub fn end_artifact(&mut self) -> Result<(), String> {
         self.output
@@ -147,11 +188,4 @@ impl<W: Write> HtmlReport<W> {
         self.output.flush().map_err(|e| e.to_string())?;
         Ok(self.output)
     }
-}
-
-pub fn record_text(value: &str) -> String {
-    serde_json::from_str::<Value>(value)
-        .ok()
-        .and_then(|value| serde_json::to_string_pretty(&value).ok())
-        .unwrap_or_else(|| value.to_owned())
 }

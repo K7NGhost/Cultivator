@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqlitePool};
 use std::collections::BTreeMap;
 
-pub(super) fn fingerprint(value: &Value) -> String {
+pub(crate) fn fingerprint(value: &Value) -> String {
     let mut hash = Sha256::new();
     hash_value(&mut hash, value);
     format!("{:x}", hash.finalize())

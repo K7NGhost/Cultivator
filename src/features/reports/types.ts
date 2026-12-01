@@ -1,22 +1,41 @@
-export type ReportSection = "caseInformation" | "evidenceSources" | "artifacts" | "media" | "timeline" | "processingLog";
-export type ReportRequest = { title: string; examiner: string; notes: string; sections: ReportSection[]; datasourceIds: string[] };
-export type SectionCount = { section: ReportSection; rows: number };
+/** Sections new reports can include. */
+export type ReportSection = "caseInformation" | "artifacts" | "media";
+/** Retired sections that may still appear in older saved reports. */
+type LegacyReportSection = "evidenceSources" | "timeline" | "processingLog";
+export type SavedReportSection = ReportSection | LegacyReportSection;
+export type ReportRequest = {
+  title: string; examiner: string; notes: string; sections: ReportSection[];
+  /** Media classification values (Project VIC 0–4, custom 5+) whose files are exported. */
+  mediaCategories: number[];
+  /** Artifact row tags whose tagged rows are exported. */
+  artifactTags: string[];
+};
+export type SectionCount = { section: SavedReportSection; rows: number };
 export type ReportRecord = {
-  id: string; title: string; examiner: string; createdAt: string; sections: ReportSection[];
-  datasourceIds: string[]; counts: SectionCount[]; sizeBytes: number; sha256: string; path: string;
+  id: string; title: string; examiner: string; createdAt: string; sections: SavedReportSection[];
+  datasourceIds: string[]; mediaCategories: number[]; artifactTags: string[]; mediaFiles: number;
+  counts: SectionCount[]; sizeBytes: number; sha256: string; path: string;
 };
 export type ReportDatasource = { id: string; name: string; sourceType: string; path: string };
-export type ReportCatalog = { datasources: ReportDatasource[]; sections: SectionCount[] };
+export type MediaClassificationOption = { value: number; label: string; color: string; count: number };
+export type ArtifactTagOption = { name: string; count: number };
+export type ReportCatalog = {
+  datasources: ReportDatasource[]; sections: SectionCount[];
+  mediaClassifications: MediaClassificationOption[]; artifactTags: ArtifactTagOption[];
+};
 export type ReportLibrary = { reports: ReportRecord[]; warnings: string[] };
 
 export const REPORT_SECTIONS: ReadonlyArray<{ id: ReportSection; label: string; description: string; unit: string }> = [
   { id: "caseInformation", label: "Case information", description: "Case name, reference number, examiner and description.", unit: "case" },
-  { id: "evidenceSources", label: "Evidence sources", description: "Selected datasources, imported paths and original evidence references.", unit: "sources" },
-  { id: "artifacts", label: "Artifact records", description: "Readable artifact tables from the latest completed plugin runs, including every saved row.", unit: "artifact groups" },
-  { id: "media", label: "Media inventory and stored hashes", description: "Image/video metadata, stored hashes, manual review and analysis results. Media files are not embedded.", unit: "files" },
-  { id: "timeline", label: "Timeline events", description: "Chronological events derived from saved artifact timestamps. Built when generated if needed.", unit: "indexed events" },
-  { id: "processingLog", label: "Processing history and logs", description: "Plugin runs, completion states, errors and recorded log messages.", unit: "runs" },
+  { id: "artifacts", label: "Tagged artifact records", description: "Only rows you tagged on the Artifacts page, filtered by the tags chosen below.", unit: "tagged rows" },
+  { id: "media", label: "Classified media", description: "Only files with the classifications chosen below. Copies are saved in the report's media folder and linked from the tables.", unit: "classified files" },
 ];
 
-export function sectionLabel(section: ReportSection) { return REPORT_SECTIONS.find((item) => item.id === section)?.label ?? section; }
+const LEGACY_LABELS: Record<LegacyReportSection, string> = {
+  evidenceSources: "Evidence sources", timeline: "Timeline events", processingLog: "Processing history and logs",
+};
+
+export function sectionLabel(section: SavedReportSection) {
+  return REPORT_SECTIONS.find((item) => item.id === section)?.label ?? LEGACY_LABELS[section as LegacyReportSection] ?? section;
+}
 export function reportSize(bytes: number) { return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }

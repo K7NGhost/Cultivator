@@ -31,14 +31,63 @@ async fn fixture() -> (tempfile::TempDir, String, SqlitePool) {
             "private",
             "other",
             "other",
-            json!({"kind":"note","text":"EXCLUDED_RECORD_MUST_NOT_APPEAR"}),
+            json!({"kind":"note","text":"OTHER_DATASOURCE_RECORD"}),
         ),
     ] {
         sqlx::query("INSERT INTO plugin_results(id,job_id,plugin_id,datasource_id,file_path,result_kind,label,payload,created_at) VALUES(?,?,'parser',?,'/evidence/messages.db','custom_table','Messages',?,'2026-01-01')").bind(id).bind(job).bind(source).bind(payload.to_string()).execute(&pool).await.unwrap();
     }
-    sqlx::query("INSERT INTO media_gallery_items(id,job_id,datasource_id,media_type,path,name,payload,updated_at) VALUES('photo','latest','phone','image','/evidence/photo.png','photo.png',?,'2026-01-01')").bind(json!({"format":"PNG","size":1234,"width":10,"height":20,"metadata":[{"label":"SHA-256","value":"stored-image-hash"}]}).to_string()).execute(&pool).await.unwrap();
-    sqlx::raw_sql("INSERT INTO media_classifications(path,category,updated_at) VALUES('/evidence/photo.png',0,'2026-01-01'); INSERT INTO plugin_logs(id,job_id,plugin_id,level,message,created_at) VALUES('log','latest','parser','info','Saved <img src=x onerror=alert(1)>','2026-01-01');").execute(&pool).await.unwrap();
+    sqlx::raw_sql(TAG_SCHEMA).execute(&pool).await.unwrap();
+    for (index, record) in records.iter().enumerate() {
+        tag(&pool, "artifact", index as i64, record, "Evidence").await;
+    }
+    tag(&pool, "artifact", 0, &records[0], "Follow up").await;
+    tag(
+        &pool,
+        "stale",
+        0,
+        &json!({"kind":"note","text":"STALE_RECORD_MUST_NOT_APPEAR"}),
+        "Evidence",
+    )
+    .await;
+    tag(
+        &pool,
+        "private",
+        0,
+        &json!({"kind":"note","text":"OTHER_DATASOURCE_RECORD"}),
+        "Evidence",
+    )
+    .await;
+    let photo = directory.path().join("photo.png");
+    fs::write(&photo, b"saved image bytes").unwrap();
+    let photo = photo.to_string_lossy().into_owned();
+    let unselected = directory.path().join("unselected.png");
+    fs::write(&unselected, b"other image").unwrap();
+    let unselected = unselected.to_string_lossy().into_owned();
+    for (id, path, name) in [
+        ("photo", &photo, "photo.png"),
+        ("unselected", &unselected, "unselected.png"),
+    ] {
+        sqlx::query("INSERT INTO media_gallery_items(id,job_id,datasource_id,media_type,path,name,payload,updated_at) VALUES(?,'latest','phone','image',?,?,?,'2026-01-01')").bind(id).bind(path).bind(name).bind(json!({"format":"PNG","size":17,"width":10,"height":20,"metadata":[{"label":"SHA-256","value":"stored-image-hash"}]}).to_string()).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO media_classifications(path,category,updated_at) VALUES(?,0,'2026-01-01'),(?,1,'2026-01-01')").bind(&photo).bind(&unselected).execute(&pool).await.unwrap();
     (directory, database, pool)
+}
+
+const TAG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS artifact_row_tags (
+    artifact_id TEXT NOT NULL REFERENCES plugin_results(id) ON DELETE CASCADE,
+    entry_index INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+    tag_name TEXT NOT NULL COLLATE NOCASE, created_at TEXT NOT NULL,
+    PRIMARY KEY(artifact_id,entry_index,fingerprint,tag_name));";
+
+async fn tag(pool: &SqlitePool, artifact: &str, entry: i64, value: &serde_json::Value, name: &str) {
+    sqlx::query("INSERT INTO artifact_row_tags VALUES(?,?,?,?,'2026-01-01')")
+        .bind(artifact)
+        .bind(entry)
+        .bind(crate::artifact_view::tags::fingerprint(value))
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 fn request() -> ReportRequest {
@@ -46,15 +95,14 @@ fn request() -> ReportRequest {
         title: "Examination report".into(),
         examiner: "Report examiner".into(),
         notes: "Reviewed findings & notes".into(),
-        datasource_ids: vec!["phone".into()],
+        datasource_ids: vec![],
         sections: vec![
             ReportSection::CaseInformation,
-            ReportSection::EvidenceSources,
             ReportSection::Artifacts,
             ReportSection::Media,
-            ReportSection::Timeline,
-            ReportSection::ProcessingLog,
         ],
+        media_categories: vec![0],
+        artifact_tags: vec!["evidence".into()],
     }
 }
 
@@ -75,14 +123,47 @@ async fn generates_complete_scoped_offline_html_and_persists_report_history() {
         html.contains("Included row 519"),
         "reports must include rows beyond UI pagination"
     );
-    assert!(!html.contains("EXCLUDED_RECORD_MUST_NOT_APPEAR"));
+    assert!(
+        html.contains("OTHER_DATASOURCE_RECORD"),
+        "reports cover every datasource"
+    );
+    assert!(html.contains("Excluded source"));
     assert!(!html.contains("STALE_RECORD_MUST_NOT_APPEAR"));
     assert!(!html.contains("<script>alert(1)</script>"));
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!html.contains("<img src=x"));
-    assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
     assert!(html.contains("stored-image-hash"));
     assert!(html.contains("0 · Non-pertinent"));
+    assert!(html.contains("<th scope=\"col\">Tags</th>"));
+    assert!(html.contains("Evidence\nFollow up"));
+    assert!(
+        !html.contains("unselected.png"),
+        "unselected classifications must not be exported"
+    );
+    assert!(html.contains("src=\"media/0001-photo.png\""));
+    assert!(html.contains("href=\"media/0001-photo.png\""));
+    let exported = std::path::Path::new(&report.path)
+        .parent()
+        .unwrap()
+        .join("media/0001-photo.png");
+    assert_eq!(fs::read(exported).unwrap(), b"saved image bytes");
+    assert_eq!(report.media_files, 1);
+    assert_eq!(report.artifact_tags, vec!["evidence".to_string()]);
+    let catalog = case_report_catalog(database.clone()).await.unwrap();
+    let evidence = catalog
+        .artifact_tags
+        .iter()
+        .find(|tag| tag.name == "Evidence")
+        .unwrap();
+    // Counts span all datasources (520 + the other source's row), never stale runs.
+    assert_eq!(evidence.count, 521);
+    let classified: Vec<_> = catalog
+        .media_classifications
+        .iter()
+        .filter(|option| option.count > 0)
+        .map(|option| option.value)
+        .collect();
+    assert_eq!(classified, vec![0, 1]);
     assert!(html.contains("Reviewed findings &amp; notes"));
     assert!(html.contains("href=\"#artifacts\""));
     assert!(html.contains("@media print"));
@@ -94,17 +175,9 @@ async fn generates_complete_scoped_offline_html_and_persists_report_history() {
             .find(|count| count.section == ReportSection::Artifacts)
             .unwrap()
             .rows,
-        520
+        521
     );
-    assert_eq!(
-        report
-            .counts
-            .iter()
-            .find(|count| count.section == ReportSection::Timeline)
-            .unwrap()
-            .rows,
-        520
-    );
+    assert_eq!(report.datasource_ids.len(), 2);
     let (size, hash) = storage::digest(std::path::Path::new(&report.path)).unwrap();
     assert_eq!(size, report.size_bytes);
     assert_eq!(hash, report.sha256);
@@ -148,9 +221,11 @@ async fn respects_section_choices_and_handles_empty_cases_without_plugin_tables(
     options.datasource_ids = vec!["phone".into()];
     options.sections = vec![ReportSection::Media];
     let report = generate_case_report(database, options).await.unwrap();
+    // Classified media is reported even when it can no longer be linked to a datasource.
     assert!(fs::read_to_string(report.path)
         .unwrap()
-        .contains("No saved records in the selected scope"));
+        .contains("Not linked to a datasource"));
+    assert_eq!(report.media_files, 1);
 }
 
 #[tokio::test]
@@ -167,11 +242,26 @@ async fn validation_and_generation_failures_never_publish_partial_reports() {
         .await
         .is_err());
     let mut invalid = request();
-    invalid.datasource_ids = vec!["missing".into()];
-    invalid.sections = vec![ReportSection::Artifacts];
+    invalid.media_categories.clear();
     assert!(generate_case_report(database.clone(), invalid)
         .await
         .is_err());
+    let mut invalid = request();
+    invalid.artifact_tags = vec!["  ".into()];
+    assert!(generate_case_report(database.clone(), invalid)
+        .await
+        .is_err());
+    for retired in [
+        ReportSection::EvidenceSources,
+        ReportSection::Timeline,
+        ReportSection::ProcessingLog,
+    ] {
+        let mut invalid = request();
+        invalid.sections = vec![retired];
+        assert!(generate_case_report(database.clone(), invalid)
+            .await
+            .is_err());
+    }
     sqlx::query("UPDATE plugin_results SET payload='invalid JSON' WHERE id='artifact'")
         .execute(&pool)
         .await
@@ -198,6 +288,10 @@ async fn validation_and_generation_failures_never_publish_partial_reports() {
 async fn presents_artifact_groups_with_labelled_columns_and_readable_nested_values() {
     let (_directory, database, pool) = fixture().await;
     sqlx::query("DELETE FROM plugin_results")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM artifact_row_tags")
         .execute(&pool)
         .await
         .unwrap();
@@ -233,20 +327,59 @@ async fn presents_artifact_groups_with_labelled_columns_and_readable_nested_valu
             json!({"kind":"custom_table","table":{"name":"Inferred columns","rows":[{"eventName":"Opened","success":true},{"eventName":"Closed","exitCode":0}]}}),
         ),
         (
-            "scalars",
+            "untagged",
             "custom_table",
-            json!({"kind":"custom_table","table":{"name":"Scalar values","rows":[true,false,0,null,"text <b>literal</b>"]}}),
+            json!({"kind":"custom_table","table":{"name":"Untagged","rows":[{"text":"UNTAGGED_MUST_NOT_APPEAR"}]}}),
+        ),
+        (
+            "partly",
+            "custom_table",
+            json!({"kind":"custom_table","table":{"name":"Partly tagged","rows":[{"text":"tagged row"},{"text":"UNTAGGED_SIBLING_MUST_NOT_APPEAR"},{"text":"STALE_TAG_MUST_NOT_APPEAR"}]}}),
         ),
     ];
-    for (id, kind, payload) in records {
+    for (id, kind, payload) in &records {
         sqlx::query("INSERT INTO plugin_results(id,job_id,plugin_id,datasource_id,file_path,result_kind,label,payload,created_at) VALUES(?,'latest','parser','phone','/evidence/apps.db',?,'Saved artifact',?,'2026-01-01')")
             .bind(id).bind(kind).bind(payload.to_string()).execute(&pool).await.unwrap();
     }
+    for (id, _, payload) in &records {
+        match payload["table"]["rows"].as_array() {
+            Some(rows) if *id != "untagged" && *id != "partly" => {
+                for (index, row) in rows.iter().enumerate() {
+                    tag(&pool, id, index as i64, row, "Evidence").await;
+                }
+            }
+            None => tag(&pool, id, 0, payload, "Evidence").await,
+            _ => {}
+        }
+    }
+    tag(
+        &pool,
+        "partly",
+        0,
+        &json!({"text":"tagged row"}),
+        "Evidence",
+    )
+    .await;
+    // The tag was made on a different value at this index, e.g. before a parser re-run.
+    tag(&pool, "partly", 2, &json!({"text":"replaced"}), "Evidence").await;
+    tag(
+        &pool,
+        "untagged",
+        0,
+        &json!({"text":"UNTAGGED_MUST_NOT_APPEAR"}),
+        "Other tag",
+    )
+    .await;
     let mut options = request();
     options.sections = vec![ReportSection::Artifacts];
     let record = generate_case_report(database, options).await.unwrap();
     let html = fs::read_to_string(&record.path).unwrap();
-    assert_eq!(record.counts[0].rows, 11);
+    assert_eq!(record.counts[0].rows, 7);
+    assert!(html.contains("tagged row"));
+    assert!(!html.contains("UNTAGGED_MUST_NOT_APPEAR"));
+    assert!(!html.contains("UNTAGGED_SIBLING_MUST_NOT_APPEAR"));
+    assert!(!html.contains("STALE_TAG_MUST_NOT_APPEAR"));
+    assert!(!html.contains("<h3>Empty artifact</h3>"));
     assert_eq!(html.matches("<h3>Application activity</h3>").count(), 1);
     assert_eq!(html.matches("<h3>Contact</h3>").count(), 1);
     for label in [
@@ -270,10 +403,6 @@ async fn presents_artifact_groups_with_labelled_columns_and_readable_nested_valu
     assert!(html.contains("123\n456"));
     assert!(html.contains("later value"));
     assert!(html.contains("bob@example.test"));
-    assert!(html.contains("<h3>Empty artifact</h3>"));
-    assert!(html.contains("0 entries"));
-    assert!(html.contains("No saved records in the selected scope."));
-    assert!(html.contains("text &lt;b&gt;literal&lt;/b&gt;"));
     assert!(html.contains("Alice &lt;script&gt;unsafe()&lt;/script&gt;"));
     assert!(!html.contains("<script>unsafe()"));
     assert!(!html.contains("&quot;app&quot;:"));

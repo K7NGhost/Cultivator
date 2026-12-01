@@ -3,6 +3,7 @@ mod artifact_values;
 mod artifacts;
 mod data;
 mod html;
+mod media;
 mod sections;
 mod storage;
 mod types;
@@ -52,31 +53,15 @@ pub async fn generate_case_report(
     mut request: ReportRequest,
 ) -> Result<ReportRecord, String> {
     validate(&mut request)?;
-    // Build the derived timeline only when the examiner requests it.
-    if request.sections.contains(&ReportSection::Timeline) {
-        crate::plugins::timeline::sync_artifact_timeline(case_database_path.clone()).await?;
-    }
     let pool = crate::plugins::open_case_database(&case_database_path).await?;
     let mut snapshot = pool.begin().await.map_err(|e| e.to_string())?;
     let context = data::context(&mut snapshot).await?;
-    if request
-        .datasource_ids
+    // Reports cover every datasource in the case; tags and classifications do the selecting.
+    request.datasource_ids = context
+        .datasources
         .iter()
-        .any(|id| !context.datasources.iter().any(|source| &source.id == id))
-    {
-        return Err(
-            "A selected datasource is no longer available. Refresh the report options.".into(),
-        );
-    }
-    if request
-        .sections
-        .iter()
-        .any(|section| *section != ReportSection::CaseInformation)
-        && request.datasource_ids.is_empty()
-        && !context.datasources.is_empty()
-    {
-        return Err("Select at least one datasource for evidence sections.".into());
-    }
+        .map(|source| source.id.clone())
+        .collect();
     let root = storage::report_root(&case_database_path)?;
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     // Resolve again after creating the directory, rejecting redirected case output paths.
@@ -102,9 +87,15 @@ pub async fn generate_case_report(
         )?;
         let mut counts = Vec::new();
         for section in &request.sections {
-            let rows =
-                sections::write_section(&mut snapshot, &mut report, &context, &request, *section)
-                    .await?;
+            let rows = sections::write_section(
+                &mut snapshot,
+                &mut report,
+                &context,
+                &request,
+                *section,
+                &temporary,
+            )
+            .await?;
             counts.push(SectionCount {
                 section: *section,
                 rows,
@@ -115,6 +106,10 @@ pub async fn generate_case_report(
         drop(output);
         snapshot.commit().await.map_err(|e| e.to_string())?;
         let (size_bytes, sha256) = storage::digest(&path)?;
+        let media_files = match fs::read_dir(temporary.join(media::MEDIA_FOLDER)) {
+            Ok(entries) => entries.count() as u64,
+            Err(_) => 0,
+        };
         let record = ReportRecord {
             id: id.clone(),
             title: request.title.clone(),
@@ -122,6 +117,9 @@ pub async fn generate_case_report(
             created_at: generated,
             sections: request.sections.clone(),
             datasource_ids: request.datasource_ids.clone(),
+            media_categories: request.media_categories.clone(),
+            artifact_tags: request.artifact_tags.clone(),
+            media_files,
             counts,
             size_bytes,
             sha256,
@@ -158,12 +156,38 @@ fn validate(request: &mut ReportRequest) -> Result<(), String> {
     }
     let mut sections = HashSet::new();
     request.sections.retain(|section| sections.insert(*section));
-    let mut sources = HashSet::new();
-    request
-        .datasource_ids
-        .retain(|source| sources.insert(source.clone()));
     if request.sections.is_empty() {
         return Err("Select at least one report section.".into());
+    }
+    if request.sections.iter().any(|section| !section.generated()) {
+        return Err("That report section is no longer available.".into());
+    }
+    let mut categories = HashSet::new();
+    request
+        .media_categories
+        .retain(|category| categories.insert(*category));
+    if request
+        .media_categories
+        .iter()
+        .any(|category| !(0..=255).contains(category))
+    {
+        return Err("Invalid media classification.".into());
+    }
+    let mut tags = HashSet::new();
+    request.artifact_tags = request
+        .artifact_tags
+        .iter()
+        .map(|tag| tag.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|tag| !tag.is_empty() && tags.insert(tag.to_lowercase()))
+        .collect();
+    if request.artifact_tags.len() > 500 || request.media_categories.len() > 256 {
+        return Err("Too many tags or classifications selected.".into());
+    }
+    if request.sections.contains(&ReportSection::Media) && request.media_categories.is_empty() {
+        return Err("Select at least one media classification to export.".into());
+    }
+    if request.sections.contains(&ReportSection::Artifacts) && request.artifact_tags.is_empty() {
+        return Err("Select at least one artifact tag to export.".into());
     }
     Ok(())
 }
