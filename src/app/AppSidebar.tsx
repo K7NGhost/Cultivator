@@ -3,7 +3,6 @@ import {
   Archive,
   ChevronRight,
   Clock3,
-  Database,
   FileSearch,
   FolderTree,
   Images,
@@ -24,7 +23,6 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
-  SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -77,28 +75,6 @@ export function AppSidebar() {
 
   return (
     <Sidebar collapsible="icon" className="border-sidebar-border">
-      <SidebarHeader className="border-b border-sidebar-border p-1.5">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              tooltip="Cultivator · Case overview"
-              className="h-11 gap-2.5 rounded-sm px-2 group-data-[collapsible=icon]:my-1.5"
-            >
-              <Link to="/case" onClick={handleNavigate} aria-label="Cultivator — Case overview">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-sidebar-primary text-sidebar-primary-foreground group-data-[collapsible=icon]:size-4 group-data-[collapsible=icon]:rounded-none group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:text-sidebar-foreground">
-                  <Database className="size-4" aria-hidden="true" />
-                </span>
-                <span className="flex min-w-0 flex-col gap-0.5 group-data-[collapsible=icon]:hidden">
-                  <span className="text-sm font-semibold tracking-tight">Cultivator</span>
-                  <span className="text-[11px] text-muted-foreground">Evidence workspace</span>
-                </span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader>
-
       <SidebarContent className="gap-1 py-2 group-data-[collapsible=icon]:gap-2">
         <nav aria-label="Workspace navigation">
           {navGroups.map((group, groupIndex) => (
