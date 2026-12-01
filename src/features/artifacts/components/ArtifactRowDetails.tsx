@@ -1,4 +1,5 @@
-﻿import type { ReactNode } from "react";
+import { ArtifactSourceAction } from "@/features/files/components/ArtifactSourceAction";
+import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { CustomTableColumn } from "../model/types";
@@ -6,9 +7,10 @@ import { ArtifactValue } from "./ArtifactValue";
 import { artifactFieldLabel, artifactStructuredValue } from "../utils/readableArtifactValue";
 import { formatArtifactTableCell } from "../utils/artifactTableFormatting";
 
-export function ArtifactRowDetails({ columns, values, timeZone, occurrences, source, rowNumber, onClose, children, shortened = false, onOriginal }: {
+export function ArtifactRowDetails({ columns, values, timeZone, occurrences, source, rowNumber, onClose, children, shortened = false, onOriginal, databasePath, sourceArtifactId, sourceMetadata }: {
   columns: CustomTableColumn[]; values: Record<string, unknown>; timeZone: string;
   occurrences: number; source?: string; rowNumber?: number; onClose: () => void;
+  databasePath?: string; sourceArtifactId?: string; sourceMetadata?: unknown;
   children?: ReactNode; shortened?: boolean; onOriginal?: () => void;
 }) {
   return <aside aria-label="Artifact row details" className="flex min-h-0 min-w-0 w-96 max-w-[55%] shrink-0 flex-col border-l bg-background" onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); onClose(); } }}>
@@ -16,6 +18,7 @@ export function ArtifactRowDetails({ columns, values, timeZone, occurrences, sou
       <h3 className="text-xs font-semibold">Row details{rowNumber !== undefined ? ` · ${rowNumber.toLocaleString()}` : ""}</h3>
       <Button type="button" variant="ghost" size="icon-xs" aria-label="Close row details" onClick={onClose}><X className="size-3.5" /></Button>
     </div>
+    <div className="shrink-0 border-b px-3 py-2"><ArtifactSourceAction databasePath={databasePath} artifactId={sourceArtifactId} evidence={values} fallback={source} metadata={sourceMetadata} /></div>
     <div className="min-h-0 flex-1 overflow-auto p-3 text-xs select-text">
       <div className="mb-4 space-y-1 border-b pb-3 text-[11px] text-muted-foreground">
         <p>{occurrences.toLocaleString()} {occurrences === 1 ? "occurrence" : "occurrences"}</p>

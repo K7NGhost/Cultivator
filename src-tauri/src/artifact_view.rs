@@ -12,6 +12,7 @@ use std::{
 use tauri::Emitter;
 
 mod filters;
+pub(crate) mod source_metadata;
 pub mod tags;
 
 static VIEW_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

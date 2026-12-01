@@ -155,6 +155,7 @@ export function FilesPage() {
   const treeScope = useRef("");
   treeScope.current = `${activeCase?.id ?? ""}:${listing?.rootPath ?? ""}`;
   useEffect(() => { directoryRequest.current++; }, [activeCase?.id, listing?.rootPath]);
+  const [revealedNode, setRevealedNode] = useState<EvidenceTreeNode | null>(null);
   const [selectedDirectory, setSelectedDirectory] =
     useState<EvidenceTreeNode | null>(null);
   const [selectedFileView, setSelectedFileView] =
@@ -359,12 +360,12 @@ export function FilesPage() {
   }, [activeCase]);
 
   useEffect(() => {
-    if (listing || selectedDirectory || selectedFileView || !dataSourceTreeNodes[0]) {
+    if ((location.pathname === "/files" && new URLSearchParams(location.search).get("path")) || listing || selectedDirectory || selectedFileView || !dataSourceTreeNodes[0]) {
       return;
     }
 
     selectDataSourceRoot(dataSourceTreeNodes[0]);
-  }, [dataSourceTreeNodes, listing, selectedDirectory, selectedFileView]);
+  }, [dataSourceTreeNodes, listing, selectedDirectory, selectedFileView, location.pathname, location.search]);
 
   useEffect(() => {
     if (!activeCase) {
@@ -624,9 +625,11 @@ export function FilesPage() {
     }
     const params = new URLSearchParams(location.search);
     const path = params.get("path");
+    const revealKey = `${location.key}:${treeScope.current}`;
     if (location.pathname !== "/files" || !path || !activeCase || isDataSourcesLoading || !treeRootNodes.length ||
-        revealedLocation.current === location.key) return;
-    revealedLocation.current = location.key;
+        revealedLocation.current === revealKey) return;
+    revealedLocation.current = revealKey;
+    setRevealedNode(null);
     const version = ++directoryRequest.current;
     const scope = treeScope.current;
     const current = () => directoryRequest.current === version && treeScope.current === scope;
@@ -655,6 +658,7 @@ export function FilesPage() {
       setSelectedDirectory(result.directory);
       setVisibleEntries(result.entries);
       setSelectedEntry(result.entry);
+      setRevealedNode(result.target);
       setPreviewError(null);
       setIsFileViewPageLoading(false);
     }).catch(error => {
@@ -1394,6 +1398,7 @@ export function FilesPage() {
             rootNode={evidenceTreeRoot}
             rootNodes={treeRootNodes}
             selectedDirectory={selectedDirectory}
+            revealedNode={selectedEntry?.path === revealedNode?.path ? revealedNode : null}
             selectedFileView={selectedFileView}
             fileViewCounts={fileViewCounts}
             fileViewDataSources={dataSources.map((dataSource) => ({
@@ -1403,7 +1408,7 @@ export function FilesPage() {
             selectedFileViewDataSourceId={fileViewDataSourceId}
             tagSummaries={fileTagSummaries}
             onSelectFileViewDataSource={setFileViewDataSourceId}
-            onSelectNode={selectTreeNode}
+            onSelectNode={node => { setRevealedNode(null); selectTreeNode(node); }}
             onExpandNode={(node) => {
               void loadTreeNodeChildren(node);
             }}

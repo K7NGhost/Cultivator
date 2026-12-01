@@ -1,3 +1,5 @@
+import { ArtifactSourceAction } from "@/features/files/components/ArtifactSourceAction";
+import { indexedArtifactId, indexedSourceLocations } from "@/features/files/services/sourceFileLocation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Link } from "react-router-dom";
@@ -110,6 +112,7 @@ export function IndexedSearchPage({ active }: { active: boolean }) {
         <section className="flex h-full min-h-0 flex-col" aria-label="Indexed record preview">
           <div className="flex h-8 shrink-0 items-center border-b px-2 text-xs font-medium">Indexed record</div>
           {selected ? <div className="min-h-0 flex-1 overflow-auto p-3 text-xs">
+            <div className="mb-3"><ArtifactSourceAction databasePath={database ?? undefined} artifactId={indexedArtifactId(selected)} evidence={{sources:indexedSourceLocations(selected).map(item => ({filePath:item.path,archivePath:item.member ? item.path : undefined,archiveMember:item.member}))}} fallback={selected.source} /></div>
             <dl className="mb-3 grid grid-cols-[4rem_minmax(0,1fr)] gap-x-2 gap-y-1 border-b pb-3">
               <dt className="text-muted-foreground">Source</dt><dd className="break-all select-text">{selected.source}</dd>
               <dt className="text-muted-foreground">Category</dt><dd>{indexedCategoryName(selected.stage)}</dd>

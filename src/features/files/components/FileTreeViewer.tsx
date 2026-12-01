@@ -50,6 +50,7 @@ type FileTreeViewerProps = {
   rootNode: EvidenceTreeNode | null;
   rootNodes?: EvidenceTreeNode[];
   selectedDirectory: EvidenceTreeNode | null;
+  revealedNode?: EvidenceTreeNode | null;
   selectedFileView?: FileViewSelection | null;
   fileViewCounts?: Record<string, number>;
   fileViewDataSources?: Array<{ id: string; name: string }>;
@@ -155,12 +156,12 @@ function useElementSize<TElement extends HTMLElement>() {
 
 function buildRealTreeNodes(
   nodes: EvidenceTreeNode[],
-  options: { showFileLeaves: boolean },
+  options: { showFileLeaves: boolean; revealNodeId?: string },
 ): AutopsyTreeNode[] {
   const visibleNodes: AutopsyTreeNode[] = [];
 
   for (const node of nodes) {
-    if (node.kind === "file" && !isBrowsableZip(node) && !options.showFileLeaves) {
+    if (node.kind === "file" && !isBrowsableZip(node) && !options.showFileLeaves && node.id !== options.revealNodeId) {
       continue;
     }
 
@@ -246,6 +247,7 @@ function buildAutopsyTree(
   options: {
     fileViewCounts: Record<string, number>;
     showFileLeaves: boolean;
+    revealNodeId?: string;
     tagSummaries: FileTagSummary[];
   },
 ): AutopsyTreeNode[] {
@@ -895,6 +897,7 @@ export function FileTreeViewer({
   rootNode,
   rootNodes,
   selectedDirectory,
+  revealedNode,
   selectedFileView,
   fileViewCounts = {},
   fileViewDataSources = [],
@@ -931,9 +934,10 @@ export function FileTreeViewer({
       buildAutopsyTree(sourceTreeData, {
         fileViewCounts,
         showFileLeaves,
+        revealNodeId: revealedNode?.id,
         tagSummaries,
       }),
-    [fileViewCounts, showFileLeaves, sourceTreeData, tagSummaries],
+    [fileViewCounts, showFileLeaves, sourceTreeData, tagSummaries, revealedNode?.id],
   );
 
   useEffect(() => {
@@ -946,6 +950,11 @@ export function FileTreeViewer({
       return;
     }
 
+    if (revealedNode) {
+      selectedNodeRef.current = evidenceNodeToAutopsyNode(revealedNode);
+      setSelectedTreeNodeId(revealedNode.id);
+      return;
+    }
     if (selectedDirectory) {
       selectedNodeRef.current = evidenceNodeToAutopsyNode(selectedDirectory);
       setSelectedTreeNodeId(selectedDirectory.id);
@@ -954,7 +963,7 @@ export function FileTreeViewer({
 
     selectedNodeRef.current = null;
     setSelectedTreeNodeId(null);
-  }, [selectedDirectory, selectedFileView, treeData]);
+  }, [selectedDirectory, selectedFileView, treeData, revealedNode]);
 
   useEffect(() => {
     setBackStack([]);
@@ -962,10 +971,11 @@ export function FileTreeViewer({
   }, [sourceTreeData]);
 
   useEffect(() => {
-    if (!selectedDirectory || !treePanel.size.height) return;
-    treeRef.current?.openParents(selectedDirectory.id);
-    void treeRef.current?.scrollTo(selectedDirectory.id);
-  }, [selectedDirectory, treeData, treePanel.size.height]);
+    const target = revealedNode ?? selectedDirectory;
+    if (!target || !treePanel.size.height) return;
+    treeRef.current?.openParents(target.id);
+    void treeRef.current?.scrollTo(target.id);
+  }, [selectedDirectory, revealedNode, treeData, treePanel.size.height]);
 
   useEffect(() => {
     saveFileTreeOpenState(treeOpenState);

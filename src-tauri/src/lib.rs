@@ -2642,6 +2642,7 @@ pub fn run() {
             artifact_view::list_artifact_summaries,
             artifact_view::artifact_view_page,
             artifact_view::artifact_payload_page,
+            artifact_view::source_metadata::artifact_source_metadata,
             artifact_view::artifact_row_sources,
             artifact_view::tags::artifact_row_tags,
             artifact_view::tags::tagged_artifact_catalog,

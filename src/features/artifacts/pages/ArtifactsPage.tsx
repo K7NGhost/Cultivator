@@ -1328,6 +1328,7 @@ function LoadedArtifactPropertiesPanel({
         >
           {filteredTable ? (
             <CustomTableArtifactPreview
+              sourceArtifacts={artifactOptions}
               table={filteredTable}
               filtersActive={artifactQueryActive(rowFilters.applied)}
               subtitle={isViewingAllEntries ? "All entries" : undefined}
@@ -1443,12 +1444,14 @@ function ArtifactPreviewPanel({
 }
 
 function CustomTableArtifactPreview({
+  sourceArtifacts,
   subtitle,
   table,
   selectedArtifactId,
   onSelectArtifactId,
   filtersActive = false,
 }: {
+  sourceArtifacts?: StoredArtifactRecord[];
   subtitle?: string;
   table: CustomTableView;
   selectedArtifactId?: string;
@@ -1728,7 +1731,7 @@ function CustomTableArtifactPreview({
           ) : null}
         </div>
       </div>
-      {detailRow && <ArtifactRowDetails columns={table.columns} values={detailRow.values} timeZone={timeZone} occurrences={detailRow.occurrenceCount} source={table.sources[detailRow.primarySourceIndex]?.filePath} rowNumber={detailIndex! + 1} onClose={() => setDetailIndex(null)} />}
+      {detailRow && <ArtifactRowDetails sourceMetadata={sourceArtifacts?.find(item => item.id === table.sources[detailRow.primarySourceIndex]?.artifactId)?.payload} columns={table.columns} values={detailRow.values} timeZone={timeZone} occurrences={detailRow.occurrenceCount} source={table.sources[detailRow.primarySourceIndex]?.filePath} rowNumber={detailIndex! + 1} onClose={() => setDetailIndex(null)} />}
       </div>
     </div>
   );

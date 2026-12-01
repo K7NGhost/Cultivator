@@ -2,11 +2,15 @@ import type { EvidenceDirectoryEntry, EvidenceTreeNode } from "@/features/eviden
 import { archiveSourcePath, type ArchiveDirectoryPage } from "./archiveBrowser";
 import type { MediaItem } from "@/features/media/model/types";
 
+export function fileLocationUrl(path: string, member?: string) {
+  const params = new URLSearchParams(member ? { path, member } : { path });
+  return `/files?${params}`;
+}
+
 export function mediaFileLocationUrl(item: Pick<MediaItem, "path" | "metadata">) {
   const archive = item.metadata.find(field => field.label === "Archive path")?.value;
   const member = item.metadata.find(field => field.label === "Archive member")?.value;
-  const params = new URLSearchParams(archive && member ? { path: archive, member } : { path: item.path });
-  return `/files?${params}`;
+  return archive && member ? fileLocationUrl(archive, member) : fileLocationUrl(item.path);
 }
 
 function cleaned(path: string) {
@@ -73,7 +77,7 @@ export async function resolveFileLocation(
   };
   visit(roots);
   let node = candidates.sort((a, b) => b.path.length - a.path.length)[0];
-  if (!node) throw new Error("This image is outside the available data source folders.");
+  if (!node) throw new Error("This file is outside the available data source folders.");
   const branches: Array<{ parent: EvidenceTreeNode; children: EvidenceTreeNode[] }> = [];
   // Start from the containing directory even when the file is already loaded.
   if (isTarget(node)) {
@@ -113,12 +117,12 @@ export async function resolveFileLocation(
         page.entries.push(next);
       }
     }
-    if (!next) throw new Error("The image could not be found in its source folder.");
+    if (!next) throw new Error("The file could not be found in its source folder.");
     const children = entries.map(entry => nestedFileNode(node, entry));
     if (page.archive?.hasNextPage) children.push({ id: `${node.id}:more:${offset}`, name: "Load more entries…", path: node.path,
       kind: "directory", files: 0, loadMore: { parentId: node.id, offset } });
     branches.push({ parent: node, children });
-    if (isTarget(next)) return { directory: node, entry: next, entries: page.entries, branches, archive: page.archive };
+    if (isTarget(next)) return { directory: node, entry: next, target: nestedFileNode(node, next), entries: page.entries, branches, archive: page.archive };
     node = nestedFileNode(node, next);
   }
 }
