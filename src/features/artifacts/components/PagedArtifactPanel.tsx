@@ -8,6 +8,9 @@ import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { artifactModelsByKind } from "../model/artifactModels";
 import type { ArtifactModelDefinition, CustomTableColumn, StoredArtifactRecord } from "../model/types";
 import { formatArtifactTableCell } from "../utils/artifactTableFormatting";
+import { ArtifactValue } from "./ArtifactValue";
+import { readableArtifactValue } from "../utils/readableArtifactValue";
+import { ArtifactRowDetails } from "./ArtifactRowDetails";
 import { ArtifactDataPreview } from "./ArtifactDataPreview";
 import { ArtifactRowContextMenu, ArtifactRowTagButton } from "./ArtifactRowTagMenu";
 import { ArtifactRowTagDialog } from "./ArtifactRowTagDialog";
@@ -101,8 +104,9 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
   const [viewReady, setViewReady] = useState(false);
   const viewContext = useRef("");
   const [error, setError] = useState("");
-  const [sourceRow, setSourceRow] = useState<ViewRow | null>(null);
   const [selectedRowKey, setSelectedRowKey] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const selectRow = (key: string) => { setSelectedRowKey(key); setDetailsOpen(true); };
   const [retry, setRetry] = useState(0);
   const [tagTarget, setTagTarget] = useState<{ row: ViewRow; viewKey: string } | null>(null);
   const isMap = artifact.resultKind === "map_layer";
@@ -124,8 +128,10 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
     key: field.key, label: field.label, format: field.type === "datetime" ? "datetime" : undefined,
   })), [artifact.resultKind]);
   useEffect(() => {
-    setOffset(0); setPreviousOffsets([]); setSourceRow(null); setSelectedRowKey("");
+    setOffset(0); setPreviousOffsets([]); setSelectedRowKey("");
+    setDetailsOpen(false);
   }, [idsKey, revision, taggedOnly, filterKey]);
+  useEffect(() => { setDetailsOpen(false); setSelectedRowKey(""); }, [offset, sort.key, sort.descending]);
   useEffect(() => {
     if (isMap || tab === "properties") return;
     const version = ++requestVersion.current;
@@ -133,7 +139,7 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
     let disposed = false;
     const context = `${databasePath}:${idsKey}:${revision}:${taggedOnly}`;
     if (viewContext.current !== context) { setPage(null); setViewReady(false); viewContext.current = context; }
-    setError(""); setLoading(true); setSourceRow(null);
+    setError(""); setLoading(true);
     let unlisten: UnlistenFn | undefined;
     const ready = listen<{ requestId: string; page: Page }>("artifact-view-preview", (event) => {
       if (!disposed && requestVersion.current === version && event.payload.requestId === requestId) setPage(event.payload.page);
@@ -151,6 +157,7 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
     }, 120);
     return () => { disposed = true; clearTimeout(timer); unlisten?.(); void invoke("cancel_artifact_view").catch(() => undefined); };
   }, [databasePath, idsKey, revision, offset, sort.key, sort.descending, modelColumns, isMap, tab, retry, taggedOnly, filterKey]);
+  const detailRow = !updating && detailsOpen ? page?.rows.find(row => row.key === selectedRowKey) : undefined;
   const matchingSources = useMemo(() => artifacts.filter((item) => !sourceQuery || `${item.filePath} ${item.label}`.toLocaleLowerCase().includes(sourceQuery.toLocaleLowerCase())), [artifacts, sourceQuery]);
   const previewTable = useMemo(() => page ? { name: page.name, columns: page.columns, totalOccurrences: page.rows.reduce((sum, row) => sum + row.occurrenceCount, 0),
     deduplication: { mode: "group" as const }, sources: selected.map((item) => ({ artifactId: item.id, filePath: item.filePath })),
@@ -181,9 +188,10 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
           {page.shortened && <span> · Long values are shortened; open Properties to inspect the original JSON.</span>}
         </div>
         {rowTags.error && <div role="alert" className="shrink-0 border-b p-2 text-xs text-destructive">{rowTags.error}<Button className="ml-2 h-6 text-xs" variant="outline" size="sm" disabled={rowTags.busy} onClick={rowTags.refresh}>Reload tags</Button></div>}
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {tab === "preview" ? previewTable && <ArtifactDataPreview table={previewTable} sourceArtifacts={selected} pageOnly selectedRowIndex={page.rows.findIndex((row) => row.key === selectedRowKey)} onSelectRow={(index) => setSelectedRowKey(page.rows[index]?.key ?? "")} fallback={<div className="min-h-0 flex-1 overflow-auto p-3 text-xs"><p className="mb-3 text-muted-foreground">Selected entry on this page</p>
       <dl className="space-y-2">{page.columns.map((column) => { const row=page.rows.find((row) => row.key === selectedRowKey) ?? page.rows[0];
-        return row && <div key={column.key}><dt className="font-medium text-muted-foreground">{column.label}</dt><dd className="whitespace-pre-wrap break-words select-text">{formatArtifactTableCell(row.values[column.key],column,timeZone) || "–"}</dd></div>;
+        return row && <div key={column.key}><dt className="font-medium text-muted-foreground">{column.label}</dt><dd className="whitespace-pre-wrap break-words select-text"><ArtifactValue value={row.values[column.key]} column={column} timeZone={timeZone} label={column.key.toLowerCase() === "sources" ? "Source" : "Entry"} /></dd></div>;
       })}</dl></div>} />
         : <div className="min-h-0 flex-1 overflow-auto" aria-busy={updating}><table className="min-w-full border-collapse text-left text-xs" aria-label="Artifact entries">
           <thead className="sticky top-0 bg-background"><tr>{page.columns.map((column) => <th key={column.key} className="max-w-72 border-b p-2" aria-sort={!loading && sort.key === column.key ? sort.descending ? "descending" : "ascending" : "none"}>
@@ -192,15 +200,18 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
           <tbody>{page.rows.map((row) => {
             const tags = rowTags.tags[row.key] ?? [];
             const actions = { tags, availableTags: rowTags.availableTags, occurrences: row.occurrenceCount, disabled: updating || rowTags.busy || !rowTags.ready,
-              onSelect: () => setSelectedRowKey(row.key), onCustom: () => setTagTarget({ row, viewKey: page.viewKey }),
+              onSelect: () => selectRow(row.key), onCustom: () => setTagTarget({ row, viewKey: page.viewKey }),
               onToggle: (name: string, assigned: boolean) => { void rowTags.assign(row.key, name, assigned).catch(() => undefined); } };
-            return <ArtifactRowContextMenu key={row.key} {...actions}><tr aria-selected={selectedRowKey === row.key} onClick={() => { if (!updating) setSelectedRowKey(row.key); }} onContextMenu={() => { if (!updating) setSelectedRowKey(row.key); }} className={`border-b hover:bg-muted/30 ${selectedRowKey === row.key ? "bg-primary/10" : ""}`}>{page.columns.map((column) => <td key={column.key} className="max-w-72 truncate p-2 align-top select-text">
-            {formatArtifactTableCell(row.values[column.key], column, timeZone) || "–"}</td>)}
+            return <ArtifactRowContextMenu key={row.key} {...actions}><tr aria-selected={selectedRowKey === row.key} tabIndex={updating ? -1 : 0} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); if (!updating) selectRow(row.key); } }} onClick={() => { if (!updating) selectRow(row.key); }} onContextMenu={() => { if (!updating) selectRow(row.key); }} className={`border-b hover:bg-muted/30 ${selectedRowKey === row.key ? "bg-primary/10" : ""}`}>{page.columns.map((column) => <td key={column.key} className="max-w-72 truncate p-2 align-top select-text" title={readableArtifactValue(row.values[column.key], column, timeZone) + (column.format ? `\nRaw: ${readableArtifactValue(row.values[column.key])}` : "")}>
+            {readableArtifactValue(row.values[column.key], column, timeZone) || "–"}</td>)}
             <td className="p-2 align-top"><div className="flex items-start gap-1"><div className="flex max-w-48 flex-wrap gap-1">{tags.map((tag) => <span key={tag.name} className="max-w-40 truncate rounded-sm border bg-primary/10 px-1.5 py-0.5 text-[10px]" title={`${tag.name} · ${tag.occurrences} of ${row.occurrenceCount} occurrences`}>{tag.name}{tag.occurrences < row.occurrenceCount ? ` (${tag.occurrences}/${row.occurrenceCount})` : ""}</span>)}</div><ArtifactRowTagButton {...actions} /></div></td>
-            <td className="p-2 align-top"><button className="whitespace-nowrap underline" disabled={updating} onClick={() => setSourceRow((current) => current?.key === row.key ? null : row)}>{updating ? "Loading sources…" : `${row.occurrenceCount.toLocaleString()} occurrences`}</button></td>
+            <td className="p-2 align-top"><button className="whitespace-nowrap underline" disabled={updating} onClick={event => { event.stopPropagation(); selectRow(row.key); }}>{updating ? "Loading sources…" : `${row.occurrenceCount.toLocaleString()} occurrences`}</button></td>
           </tr></ArtifactRowContextMenu>;
           })}</tbody></table>{!page.rows.length && <p className="p-3 text-xs text-muted-foreground">{filtered ? "No rows match the current search and column filters." : taggedOnly ? "No tagged entries in this artifact." : "No entries in this artifact."}</p>}</div>}
-        {sourceRow && <RowSources key={sourceRow.key} databasePath={databasePath} viewKey={page.viewKey} row={sourceRow} sources={selected} onSelect={(item) => { onSelect(item); setTab("properties"); }} />}
+        {tab === "table" && detailRow && <ArtifactRowDetails columns={page.columns} values={detailRow.values} timeZone={timeZone} occurrences={detailRow.occurrenceCount} source={selected[detailRow.primarySourceIndex]?.filePath} rowNumber={page.offset + page.rows.indexOf(detailRow) + 1} onClose={() => setDetailsOpen(false)} shortened={page.shortened} onOriginal={() => { const origin=selected[detailRow.primarySourceIndex]; if(origin) onSelect(origin); setTab("properties"); }}>
+          <RowSources key={`${page.viewKey}:${detailRow.key}`} databasePath={databasePath} viewKey={page.viewKey} row={detailRow} sources={selected} onSelect={item => { onSelect(item); setTab("properties"); }} />
+        </ArtifactRowDetails>}
+        </div>
         <div className="flex shrink-0 items-center justify-between gap-2 border-t p-2 text-xs">
           <span>{updating ? viewReady ? "Updating results…" : `${page.rows.length} entries shown · loading remaining entries` : page.total ? `${(page.offset + 1).toLocaleString()}–${page.nextOffset.toLocaleString()} of ${page.total.toLocaleString()}` : "0 entries"}</span>
           <div className="flex gap-2"><Button variant="outline" size="sm" disabled={updating || !previousOffsets.length} onClick={() => { setOffset(previousOffsets[previousOffsets.length - 1]); setPreviousOffsets(previousOffsets.slice(0, -1)); }}>Previous entries</Button>

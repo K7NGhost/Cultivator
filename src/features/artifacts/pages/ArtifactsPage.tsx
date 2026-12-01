@@ -1,3 +1,5 @@
+import { readableArtifactValue } from "../utils/readableArtifactValue";
+import { ArtifactRowDetails } from "../components/ArtifactRowDetails";
 import { ArtifactTreeViewer } from "../components/ArtifactTreeViewer";
 import { PagedArtifactPanel } from "../components/PagedArtifactPanel";
 import { useArtifactDetailTab } from "../hooks/useArtifactDetailTab";
@@ -68,7 +70,6 @@ import {
 } from "../utils/customTableGrouping";
 import { getCustomTableViewportLayout } from "../utils/customTableLayout";
 import { getArtifactTableView } from "../utils/artifactTableView";
-import { formatArtifactTableCell } from "../utils/artifactTableFormatting";
 import { useTimeZone } from "@/features/settings/timeZoneSettings";
 import { parseTimestamp } from "@/lib/timeZone";
 import type {
@@ -1455,6 +1456,9 @@ function CustomTableArtifactPreview({
   filtersActive?: boolean;
 }) {
   const timeZone = useTimeZone();
+  const [detailIndex, setDetailIndex] = useState<number | null>(null);
+  useEffect(() => setDetailIndex(null), [table]);
+  const detailRow = detailIndex === null ? undefined : table.rows[detailIndex];
   const scrollbarSize = useNativeScrollbarSize();
   const [sort, setSort] = useState<CustomTableSortState>(() => ({
     key: table.columns[0]?.key ?? "",
@@ -1513,7 +1517,8 @@ function CustomTableArtifactPreview({
         </Badge>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-hidden p-2">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
         <div className="relative h-full overflow-hidden rounded-sm border">
           {table.rows.length === 0 ? (
             <div className="grid h-full place-items-center px-2 py-2 text-center text-xs text-muted-foreground">
@@ -1544,8 +1549,9 @@ function CustomTableArtifactPreview({
                   const sourceRowIndex = sortedIndexes[index] ?? index;
                   const groupedRow = table.rows[sourceRowIndex];
                   const sourceId = groupedRow ? table.sources[groupedRow.primarySourceIndex]?.artifactId : undefined;
-                  const selected = selectedArtifactId !== undefined && sourceId === selectedArtifactId;
+                  const selected = detailIndex === sourceRowIndex || (detailIndex === null && selectedArtifactId !== undefined && sourceId === selectedArtifactId);
                   const selectRow = () => {
+                    setDetailIndex(sourceRowIndex);
                     if (sourceId) onSelectArtifactId?.(sourceId);
                   };
 
@@ -1553,26 +1559,26 @@ function CustomTableArtifactPreview({
                     <div
                       key={key}
                       role="row"
-                      aria-selected={onSelectArtifactId ? selected : undefined}
-                      tabIndex={onSelectArtifactId ? 0 : undefined}
-                      onClick={onSelectArtifactId ? selectRow : undefined}
-                      onKeyDown={onSelectArtifactId ? (event) => {
+                      aria-selected={selected}
+                      tabIndex={0}
+                      onClick={selectRow}
+                      onKeyDown={(event) => {
                         if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                           event.preventDefault();
                           selectRow();
                         }
-                      } : undefined}
+                      }}
                       style={{ ...style, width: layout.tableContentWidth }}
                       className={cn(
                         "flex border-b text-xs hover:bg-muted/40",
                         index % 2 === 1 && "bg-muted/15",
-                        onSelectArtifactId && "cursor-pointer focus-visible:outline focus-visible:outline-ring focus-visible:-outline-offset-2",
+                        "cursor-pointer focus-visible:outline focus-visible:outline-ring focus-visible:-outline-offset-2",
                         selected && "bg-primary/10",
                       )}
                     >
                       {table.columns.map((column, columnIndex) => {
-                        const rawValue = formatTableCell(groupedRow?.values[column.key]);
-                        const value = formatArtifactTableCell(
+                        const rawValue = readableArtifactValue(groupedRow?.values[column.key]);
+                        const value = readableArtifactValue(
                           groupedRow?.values[column.key],
                           column,
                           timeZone,
@@ -1721,6 +1727,8 @@ function CustomTableArtifactPreview({
             </div>
           ) : null}
         </div>
+      </div>
+      {detailRow && <ArtifactRowDetails columns={table.columns} values={detailRow.values} timeZone={timeZone} occurrences={detailRow.occurrenceCount} source={table.sources[detailRow.primarySourceIndex]?.filePath} rowNumber={detailIndex! + 1} onClose={() => setDetailIndex(null)} />}
       </div>
     </div>
   );
