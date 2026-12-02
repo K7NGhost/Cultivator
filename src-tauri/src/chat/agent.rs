@@ -15,6 +15,7 @@ fn scoped_arguments(name: &str, mut args: Value, request: &ChatRequest) -> Resul
     let object = args
         .as_object_mut()
         .ok_or("Tool arguments must be an object")?;
+    if ["list_discovery_candidates","get_evidence_coverage","get_discovery_candidate","list_unparsed_files","profile_file","sample_database_records","read_file_bytes","create_hypothesis","search_files","inspect_file","read_file","extract_file_strings","inspect_database","sample_database_table","propose_discovery_candidate","request_filesystem_index"].contains(&name) && request.stage.is_some() {return Err("Discovery research requires the All evidence scope".into());}
     if matches!(name, "list_artifacts" | "read_artifact") && request.stage.is_some_and(|s| s != 1) {
         return Err("Artifact tools are outside the selected evidence scope".into());
     }
@@ -74,7 +75,9 @@ pub(super) async fn investigate(
     let mut warnings = Vec::new();
     let mut paused = true;
     let mut selected_sources = None;
+    let investigation_started = std::time::Instant::now();
     for step in 0..request.max_tool_calls {
+        if investigation_started.elapsed()>std::time::Duration::from_secs(600){warnings.push("Investigation paused at the ten-minute budget; continue to resume its saved evidence and leads.".into());break;}
         if transcript.len() > 16 {
             transcript.drain(1..transcript.len() - 15);
         }
@@ -196,7 +199,7 @@ pub(super) async fn investigate(
                     }
                 } else if name != "case_status" && fresh {
                     let body = bounded_result(&value, 6000);
-                    let source = json!({"id":format!("E{next_id}"),"source":request.database,"label":name,"group":format!("tool-{next_id}"),"recordId":decision["arguments"]["artifactId"],"stage":"tool","chunk":0,"body":body,"methods":[name],"artifactId":decision["arguments"]["artifactId"]});
+                    let source = json!({"id":format!("E{next_id}"),"source":value["data"]["sourcePath"].as_str().unwrap_or(&request.database),"label":name,"group":format!("tool-{next_id}"),"recordId":decision["arguments"]["artifactId"],"stage":"tool","chunk":0,"body":body,"methods":[name],"artifactId":decision["arguments"]["artifactId"]});
                     evidence_ids.push(evidence_memory::store(&mut sources, source, &mut next_id));
                 }
                 json!({"result":bounded_result(&value, 7000),"sourceIds":evidence_ids})
@@ -251,6 +254,7 @@ mod tests {
         )
         .unwrap();
         assert!(scoped_arguments("read_artifact", json!({}), &request).is_err());
+        assert!(scoped_arguments("read_file",json!({"path":"/source"}),&request).is_err());
         let args = scoped_arguments(
             "retrieve_evidence",
             json!({"stage":1,"semantic":true}),

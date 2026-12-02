@@ -232,3 +232,33 @@ fn virtual_members_integrate_with_directory_listing_and_previews_without_bulk_ex
         .clear();
     std::thread::sleep(Duration::from_millis(100));
 }
+
+#[tokio::test]
+async fn flat_inventory_reuses_the_tree_and_preserves_companion_members() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("files.zip");
+    archive(
+        &path,
+        &[
+            ("db/main", b"db"),
+            ("db/main-wal", b"wal"),
+            ("other/main-wal", b"wrong"),
+        ],
+    );
+    let worker = fixture(&path, &folder.path().join("cache")).await;
+    let files = index::inventory(&worker, 0).await.unwrap();
+    assert_eq!(files.len(), 3);
+    let main = files.iter().find(|f| f.name == "main").unwrap();
+    let companions = index::companions(&worker, node(main)).await.unwrap();
+    assert_eq!(companions.len(), 1);
+    assert_eq!(
+        companions[0]
+            .display_path
+            .as_ref()
+            .unwrap()
+            .split("!/")
+            .last(),
+        Some("db/main-wal")
+    );
+    assert!(!folder.path().join("db").exists());
+}

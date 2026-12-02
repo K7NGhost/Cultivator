@@ -36,6 +36,7 @@ pub async fn write_section<W: Write>(
         ReportSection::MapPoints | ReportSection::DronePoints => {
             super::points::write(conn, output, context, request, section, report_dir).await
         }
+        ReportSection::Discovery => super::discovery::write(conn,output).await,
         ReportSection::Artifacts => super::artifacts::write(conn, output, context, request).await,
         ReportSection::Media => {
             super::media::write(conn, output, context, request, report_dir).await

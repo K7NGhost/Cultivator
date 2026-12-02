@@ -27,6 +27,7 @@ use tauri::{Emitter, Manager};
 mod artifact_view;
 mod chat;
 mod drone;
+mod discovery;
 mod evidence;
 mod file_view_scan;
 mod indexing;
@@ -1800,12 +1801,13 @@ async fn read_sqlite_table_rows(
 
 async fn open_readonly_sqlite_database(path: &str) -> Result<SqlitePool, String> {
     let owned = path.to_string();
-    tokio::task::spawn_blocking(move || {
+    // Databases inside ZIPs and disk images are virtual paths; open the extracted local copy
+    // (staged together with any -wal/-shm/-journal companions), not the virtual path.
+    let path = tokio::task::spawn_blocking(move || {
         evidence::ensure_family(Path::new(&owned), &AtomicBool::new(false))
     })
     .await
     .map_err(|e| e.to_string())??;
-    let path = PathBuf::from(path);
 
     if !path.is_file() {
         return Err("SQLite path is not a file.".to_string());
@@ -2575,6 +2577,20 @@ pub fn run() {
         .manage(SearchRegistry::default())
         .manage(mcp::Service::default())
         .invoke_handler(tauri::generate_handler![
+            discovery::binary::discovery_decode_bytes,
+            discovery::differential::discovery_compare,
+            discovery::specification::discovery_propose_specification,
+            discovery::specification::discovery_validate_specification,
+            discovery::specification::discovery_approve_specification,
+            discovery::research::discovery_files,
+            discovery::research::discovery_profile,
+            discovery::research::discovery_sample,
+            discovery::research::discovery_bytes,
+            discovery::research::discovery_candidate,
+            discovery::research::discovery_hypothesis,
+            discovery::discovery_scan,
+            discovery::discovery_dashboard,
+            discovery::discovery_review,
             zip_browser::zip_directory_page,
             mcp::mcp_status,
             mcp::mcp_start,

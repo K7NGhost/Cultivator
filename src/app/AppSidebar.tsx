@@ -50,6 +50,7 @@ const navGroups = [
     items: [
       { label: "Plugins", path: "/plugins", icon: Plug },
       { label: "Artifacts", path: "/artifacts", icon: FileSearch },
+      { label: "Discovery", path: "/discovery", icon: Search },
       { label: "Timeline", path: "/timeline", icon: Clock3 },
     ],
   },

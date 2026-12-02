@@ -40,6 +40,14 @@ struct Worker {
     root: PathBuf,
 }
 enum Operation {
+    Companions(
+        i64,
+        mpsc::Sender<Result<Vec<crate::DirectoryEntry>, String>>,
+    ),
+    Inventory(
+        i64,
+        mpsc::Sender<Result<Vec<crate::DirectoryEntry>, String>>,
+    ),
     Page(
         i64,
         usize,
@@ -94,6 +102,23 @@ fn worker(source: Source) -> Result<mpsc::Sender<Operation>, String> {
             });
             while let Ok(operation) = receiver.recv_timeout(Duration::from_secs(30)) {
                 match (&mut prepared, operation) {
+                    (Err(error), Operation::Companions(_, reply)) => {
+                        let _ = reply.send(Err(error.clone()));
+                    }
+                    (Ok(worker), Operation::Companions(node, reply)) => {
+                        let _ = reply.send(runtime.block_on(index::companions(worker, node)));
+                    }
+                    (Err(error), Operation::Inventory(_, reply)) => {
+                        let _ = reply.send(Err(error.clone()));
+                    }
+                    (Ok(worker), Operation::Inventory(after, reply)) => {
+                        let _ = reply.send(
+                            worker
+                                .source
+                                .validate()
+                                .and_then(|()| runtime.block_on(index::inventory(worker, after))),
+                        );
+                    }
                     (Err(error), Operation::Page(_, _, _, reply)) => {
                         let _ = reply.send(Err(error.clone()));
                     }
@@ -262,4 +287,35 @@ pub(crate) fn ensure_local(
         Some(&stop),
     )
     .map(Some)
+}
+
+/// Flat keyset pages from the same persistent ZIP namespace used by the file tree.
+pub(crate) fn inventory(path: &Path, after: i64) -> Result<Vec<crate::DirectoryEntry>, String> {
+    let loc = location(path)?;
+    request(loc, |reply| Operation::Inventory(after, reply), None, None)
+}
+
+pub(crate) fn companions(path: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let Some(loc) = paths::locate(path)? else {
+        return Ok(vec![]);
+    };
+    let node = loc.node;
+    let entries = request(loc, |reply| Operation::Companions(node, reply), None, None)?;
+    let mut result = vec![];
+    for entry in entries {
+        if entry.size.unwrap_or(0) > 64 * 1024 * 1024 {
+            return Err("SQLite companion exceeds the 64 MiB inspection limit".into());
+        }
+        let suffix = if entry.name.ends_with("-wal") {
+            "-wal"
+        } else if entry.name.ends_with("-shm") {
+            "-shm"
+        } else {
+            "-journal"
+        };
+        if let Some(path) = ensure_local(Path::new(&entry.path), &|| false)? {
+            result.push((suffix.to_string(), path));
+        }
+    }
+    Ok(result)
 }

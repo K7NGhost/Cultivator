@@ -88,6 +88,7 @@ pub async fn catalog(
     let artifact_tags = super::artifacts::tag_options(conn, &context).await?;
     let map_selections = super::points::catalog(conn, &context).await?;
     let sections = vec![
+        SectionCount { section: ReportSection::Discovery,rows:super::discovery::count(conn).await? },
         SectionCount {
             section: ReportSection::MapPoints,
             rows: map_selections

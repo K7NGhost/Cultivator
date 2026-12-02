@@ -204,3 +204,33 @@ pub(super) async fn page(
         has_next_page: offset.saturating_add(limit) < total_count,
     })
 }
+
+pub(super) async fn inventory(worker: &Worker, after: i64) -> Result<Vec<DirectoryEntry>, String> {
+    let rows = sqlx::query("SELECT * FROM nodes WHERE directory=0 AND id>? ORDER BY id LIMIT 256")
+        .bind(after)
+        .fetch_all(&worker.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|row| entry(&worker.source, row)).collect())
+}
+
+pub(super) async fn companions(worker: &Worker, node: i64) -> Result<Vec<DirectoryEntry>, String> {
+    let row = sqlx::query("SELECT name,parent FROM nodes WHERE id=? AND directory=0")
+        .bind(node)
+        .fetch_optional(&worker.pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Unknown ZIP source")?;
+    let name: String = row.get("name");
+    let parent: i64 = row.get("parent");
+    let rows =
+        sqlx::query("SELECT * FROM nodes WHERE parent=? AND directory=0 AND name IN (?,?,?)")
+            .bind(parent)
+            .bind(format!("{name}-wal"))
+            .bind(format!("{name}-shm"))
+            .bind(format!("{name}-journal"))
+            .fetch_all(&worker.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|r| entry(&worker.source, r)).collect())
+}

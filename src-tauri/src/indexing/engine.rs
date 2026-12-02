@@ -186,6 +186,7 @@ async fn scan_async(
                 if let Some(path) = file.local_path {
                     let data = serde_json::to_string(&file.metadata).map_err(|e| e.to_string())?;
                     metadata(&mut store, &path, file.metadata.size, &data).await?;
+                    archive_metadata(&mut store,&path,&mut pass).await?;
                     pass.tick(false);
                 }
             }
@@ -238,6 +239,7 @@ async fn scan_async(
                 };
                 let data=serde_json::json!({"size":m.len(),"modified":m.modified().ok().and_then(|v|v.duration_since(std::time::UNIX_EPOCH).ok()).map(|v|v.as_nanos().to_string()),"created":m.created().ok().and_then(|v|v.duration_since(std::time::UNIX_EPOCH).ok()).map(|v|v.as_nanos().to_string()),"readonly":m.permissions().readonly()}).to_string();
                 metadata(&mut store, entry.path(), m.len(), &data).await?;
+                archive_metadata(&mut store,entry.path(),&mut pass).await?;
                 pass.tick(false);
             }
         }
@@ -443,4 +445,23 @@ async fn artifact(
             .await?;
     }
     Ok(())
+}
+
+async fn archive_metadata(store:&mut Store,path:&Path,pass:&mut Pass<'_>)->Result<(),String>{
+ if !crate::zip_browser::is_zip(path){return Ok(());}
+ let mut after=0;
+ loop{
+  pass.check()?;
+  let rows=match crate::zip_browser::inventory(path,after){Ok(rows)=>rows,Err(e)=>{pass.skip(path,e);return Ok(());}};
+  if rows.is_empty(){break;}
+  for row in &rows {
+   pass.check()?;
+   // The node ID is stable within the source version, not the display filename.
+   after=row.path.split('/').rev().nth(1).and_then(|v|v.parse().ok()).ok_or("Invalid ZIP inventory node")?;
+   let data=serde_json::json!({"archive":path.to_string_lossy(),"member":row.display_path,"size":row.size,"modified":row.modified_ms}).to_string();
+   metadata(store,Path::new(&row.path),row.size.unwrap_or(0),&data).await?;pass.tick(false);
+  }
+  if rows.len()<256{break;}
+ }
+ Ok(())
 }
