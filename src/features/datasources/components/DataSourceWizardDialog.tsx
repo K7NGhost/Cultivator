@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { CheckCircle2, Files, FolderOpen, Play, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "react-toastify";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -423,6 +424,19 @@ export function DataSourceWizardDialog({
         plugins: selectedPlugins,
       });
       const activeCaseSnapshot = activeCase;
+      if (createdDatasource.importWarnings.length > 0) {
+        toast.warn(
+          <div className="space-y-2">
+            <p>Datasource added with skipped partitions.</p>
+            <ul className="max-h-60 list-disc space-y-1 overflow-y-auto pl-4 break-words">
+              {createdDatasource.importWarnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
+          </div>,
+          { autoClose: false, closeOnClick: false },
+        );
+      }
       const importRunnablePluginIds = getImportRunnablePluginIds(
         createdDatasource.pluginIds,
       );

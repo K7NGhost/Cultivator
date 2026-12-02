@@ -19,6 +19,8 @@ use std::{
 };
 use tauri::Emitter;
 mod access;
+#[cfg(test)]
+mod partition_tests;
 pub(crate) use access::{
     ensure_family, ensure_family_checked, ensure_local, ensure_local_checked, indexed_entries,
     indexed_entry_iter, indexed_metadata, read_prefix, source_images, visit_files, EvidenceReader,
@@ -94,6 +96,7 @@ pub struct ImportResult {
     pub manifest_path: String,
     pub files: u64,
     pub bytes: u64,
+    pub warnings: Vec<String>,
 }
 
 fn limits() -> Limits {
@@ -267,6 +270,7 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
             manifest_path: display_path(&manifest_path),
             files: 0,
             bytes: 0,
+            warnings: Vec::new(),
         };
         for (index, source) in request.paths.iter().enumerate() {
             control.report(result.files, result.bytes, "Opening evidence")?;
@@ -332,11 +336,27 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
                     if partitions.is_empty() {
                         return Err("No matching filesystem partition found".into());
                     }
+                    let roots_before = result.paths.len();
                     for partition in partitions {
+                        control.check()?;
                         let destination =
                             root.join(format!("source-{index}-partition-{}", partition.index));
                         let mut volume = partition.volume(&mut image).map_err(|e| e.to_string())?;
-                        let mut filesystem = FileSystem::with_limits(&mut volume, limits()).map_err(|e| format!("Partition {}: {e}. Select a supported partition number to import it separately.", partition.index))?;
+                        let mut filesystem = match FileSystem::with_limits(&mut volume, limits()) {
+                            Ok(filesystem) => filesystem,
+                            Err(inodex::Error::Unsupported(reason))
+                                if request.partition.is_none() =>
+                            {
+                                result.warnings.push(format!(
+                                    "Skipped partition {} in {source}: {reason}",
+                                    partition.index
+                                ));
+                                continue;
+                            }
+                            Err(error) => {
+                                return Err(format!("Partition {}: {error}", partition.index))
+                            }
+                        };
                         fs::create_dir(&destination).map_err(|e| e.to_string())?;
                         walk(
                             &mut filesystem,
@@ -349,6 +369,16 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
                             control,
                         )?;
                         result.paths.push(display_path(&destination));
+                    }
+                    if result.paths.len() == roots_before {
+                        return Err(format!(
+                            "No supported filesystem partitions found in {source}. {}",
+                            result
+                                .warnings
+                                .last()
+                                .map(String::as_str)
+                                .unwrap_or_default()
+                        ));
                     }
                 } else {
                     if request.partition.is_some() {
