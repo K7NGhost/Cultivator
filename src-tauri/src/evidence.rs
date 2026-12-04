@@ -324,8 +324,14 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
                 )?;
                 result.paths.push(display_path(&source_path));
             } else {
-                let table = PartitionTable::read(&mut image).map_err(|e| e.to_string())?;
+                let table = PartitionTable::read_forensic(&mut image).map_err(|e| e.to_string())?;
                 if let Some(table) = table {
+                    result.warnings.extend(
+                        table
+                            .warnings
+                            .iter()
+                            .map(|warning| format!("{source}: {warning}")),
+                    );
                     let partitions: Vec<_> = table
                         .partitions
                         .iter()
@@ -493,7 +499,7 @@ pub async fn ensure_evidence_file(path: String) -> Result<String, String> {
 pub async fn inspect_evidence_image(path: String) -> Result<Option<PartitionTable>, String> {
     tokio::task::spawn_blocking(move || {
         let mut image = Image::open(path).map_err(|e| e.to_string())?;
-        PartitionTable::read(&mut image).map_err(|e| e.to_string())
+        PartitionTable::read_forensic(&mut image).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

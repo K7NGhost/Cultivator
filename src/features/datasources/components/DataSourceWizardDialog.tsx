@@ -357,8 +357,11 @@ export function DataSourceWizardDialog({
     addSelectedPaths(selected);
     if (type === "diskImage" && selected.length === 1) {
       try {
-        const table = await invoke<{ partitions: Array<{ index: number; name: string; is_container: boolean; sectors: number }> } | null>("inspect_evidence_image", { path: selected[0] });
-        setImageInfo(table ? `Partitions: ${table.partitions.filter((p) => !p.is_container).map((p) => `${p.index}${p.name ? ` (${p.name})` : ""}`).join(", ")}` : "Whole-volume image or logical acquisition; leave partition blank.");
+        const table = await invoke<{ sector_size: number; warnings?: string[]; partitions: Array<{ index: number; name: string; is_container: boolean; sectors: number }> } | null>("inspect_evidence_image", { path: selected[0] });
+        setImageInfo(table ? [
+          `${table.sector_size}-byte sectors. Partitions: ${table.partitions.filter((p) => !p.is_container).map((p) => `${p.index}${p.name ? ` (${p.name})` : ""}`).join(", ")}`,
+          ...(table.warnings ?? []),
+        ].join("\n") : "Whole-volume image or logical acquisition; leave partition blank.");
       } catch (error) { setImageInfo(String(error)); }
     }
   }
@@ -427,7 +430,7 @@ export function DataSourceWizardDialog({
       if (createdDatasource.importWarnings.length > 0) {
         toast.warn(
           <div className="space-y-2">
-            <p>Datasource added with skipped partitions.</p>
+            <p>Datasource added with import warnings.</p>
             <ul className="max-h-60 list-disc space-y-1 overflow-y-auto pl-4 break-words">
               {createdDatasource.importWarnings.map((warning, index) => (
                 <li key={index}>{warning}</li>
@@ -627,7 +630,7 @@ export function DataSourceWizardDialog({
                       <Input id="evidence-partition" type="number" min="1" step="1" value={partition}
                         onChange={(event) => setPartition(event.target.value)} />
                       <p>Import indexes the filesystem. Plugins and viewers create shared working copies only for files they need. Original evidence remains unchanged.</p>
-                      {imageInfo && <p role="status">{imageInfo}</p>}
+                      {imageInfo && <p className="whitespace-pre-line break-words" role="status">{imageInfo}</p>}
                     </div>
                   )}
                   <div className="h-48 overflow-auto rounded-sm border">

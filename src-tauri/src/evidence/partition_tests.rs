@@ -261,6 +261,131 @@ fn nonsequential_gpt_partitions_import_and_read_independently() {
 }
 
 #[test]
+fn raw_gpt_4k_sector_geometry_survives_import_and_lazy_reads() {
+    let (original, expected) = gpt();
+    let sectors = original.len() / SECTOR;
+    let mut disk = vec![0; sectors * 4096];
+    disk[..SECTOR].copy_from_slice(&original[..SECTOR]);
+    for lba in [1, sectors - 1] {
+        disk[lba * 4096..lba * 4096 + SECTOR]
+            .copy_from_slice(&original[lba * SECTOR..(lba + 1) * SECTOR]);
+    }
+    for lba in [2, sectors - 33] {
+        disk[lba * 4096..lba * 4096 + 16384]
+            .copy_from_slice(&original[lba * SECTOR..lba * SECTOR + 16384]);
+    }
+    for start in [2048, 8192] {
+        disk[start * 4096..start * 4096 + VOLUME_SECTORS as usize * SECTOR]
+            .copy_from_slice(&original[start * SECTOR..(start + VOLUME_SECTORS as usize) * SECTOR]);
+    }
+    check_volumes(disk, &expected);
+}
+
+#[test]
+fn recovered_gpt_import_warnings_persist_and_lazy_read_uses_same_table() {
+    for damage in 0..4 {
+        let (mut disk, expected) = gpt();
+        let tail = disk.len() - SECTOR;
+        match damage {
+            0 => disk[tail..].fill(0),
+            1 => disk[SECTOR + 16] ^= 1,
+            2 => put32(&mut disk, 458, u32::MAX),
+            _ => disk.truncate(disk.len() - 33 * SECTOR),
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("recovered.bin");
+        fs::write(&source, &disk).unwrap();
+        let case = tempfile::tempdir().unwrap();
+        let result = import_for_test(request(case.path(), &source, None)).unwrap();
+        assert_eq!(result.paths.len(), 2);
+        assert!(!result.warnings.is_empty());
+        for (path, (_, marker)) in result.paths.iter().zip(&expected) {
+            let file = Path::new(path).join("SHARED.TXT");
+            assert!(!file.exists());
+            assert_eq!(read_prefix(&file, 512).unwrap(), *marker);
+            assert_eq!(
+                fs::read(ensure_local(&file, &AtomicBool::new(false)).unwrap()).unwrap(),
+                *marker
+            );
+        }
+        let saved: serde_json::Value = serde_json::from_reader(
+            File::open(
+                Path::new(&result.manifest_path)
+                    .parent()
+                    .unwrap()
+                    .join("source.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["warnings"], serde_json::json!(result.warnings));
+        assert_eq!(
+            Sha256::digest(fs::read(&source).unwrap()),
+            Sha256::digest(disk)
+        );
+    }
+}
+
+// A small, valid QNX6 volume: two inodes, one directory entry, two superblocks.
+fn qnx6_volume() -> Vec<u8> {
+    let mut volume = vec![0; 65536];
+    let mut sb = vec![0; 512];
+    put32(&mut sb, 0, 0x68191122);
+    put64(&mut sb, 8, 1);
+    put32(&mut sb, 48, 512);
+    put32(&mut sb, 52, 2);
+    put32(&mut sb, 60, 32);
+    put64(&mut sb, 72, 256);
+    let mut crc = 0u32;
+    for byte in &sb[8..] {
+        crc ^= u32::from(*byte) << 24;
+        for _ in 0..8 {
+            crc = (crc << 1) ^ if crc & 0x80000000 != 0 { 0x04c11db7 } else { 0 };
+        }
+    }
+    put32(&mut sb, 4, crc);
+    volume[8192..8704].copy_from_slice(&sb);
+    volume[28672..29184].copy_from_slice(&sb);
+    for (inode, size, mode, block) in [(12288, 32, 0x41ed, 1), (12416, 8, 0x81a4, 2)] {
+        put64(&mut volume, inode, size);
+        put16(&mut volume, inode + 32, mode);
+        put32(&mut volume, inode + 36, block);
+        volume[inode + 101] = 1;
+    }
+    put32(&mut volume, 12800, 2);
+    volume[12804] = 12;
+    volume[12805..12817].copy_from_slice(b"EVIDENCE.TXT");
+    volume[13312..13320].copy_from_slice(b"QNX DATA");
+    volume
+}
+
+#[test]
+fn qnx6_inside_gpt_imports_browses_and_extracts() {
+    let (mut disk, _) = gpt();
+    let volume = qnx6_volume();
+    disk[2048 * SECTOR..2048 * SECTOR + VOLUME_SECTORS as usize * SECTOR].fill(0);
+    disk[2048 * SECTOR..2048 * SECTOR + volume.len()].copy_from_slice(&volume);
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("qnx6-gpt.img");
+    fs::write(&source, &disk).unwrap();
+    let case = tempfile::tempdir().unwrap();
+    let result = import_for_test(request(case.path(), &source, None)).unwrap();
+    assert_eq!(result.paths.len(), 2);
+    let files = crate::list_directory_entries_impl(result.paths[0].clone()).unwrap();
+    assert_eq!(files[0].name, "EVIDENCE.TXT");
+    let path = Path::new(&result.paths[0]).join("EVIDENCE.TXT");
+    assert_eq!(read_prefix(&path, 512).unwrap(), b"QNX DATA");
+    assert_eq!(
+        fs::read(ensure_local(&path, &AtomicBool::new(false)).unwrap()).unwrap(),
+        b"QNX DATA"
+    );
+    assert_eq!(
+        Sha256::digest(fs::read(&source).unwrap()),
+        Sha256::digest(disk)
+    );
+}
+
+#[test]
 fn mixed_supported_and_unformatted_partitions() {
     let (mut bytes, _) = mbr();
     bytes[8192 * SECTOR..(8192 + VOLUME_SECTORS as usize) * SECTOR].fill(0);
