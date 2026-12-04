@@ -2664,6 +2664,8 @@ pub fn run() {
             artifact_view::tags::artifact_row_tags,
             artifact_view::tags::tagged_artifact_catalog,
             artifact_view::tags::set_artifact_row_tag,
+            artifact_view::tags::artifact_table_tags,
+            artifact_view::tags::set_artifact_table_tag,
             artifact_view::cancel_artifact_view,
             delete_plugin_artifact,
             delete_plugin_artifacts,
