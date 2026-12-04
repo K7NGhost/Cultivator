@@ -249,6 +249,160 @@ fn multiple_primary_mbr_partitions_import_and_read_independently() {
 }
 
 #[test]
+fn raw_auxiliary_images_do_not_rollback_readable_images_in_either_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main.bin");
+    let boot = temp.path().join("boot.bin");
+    let rpmb = temp.path().join("rpmb.bin");
+    let (disk, expected) = mbr();
+    fs::write(&main, &disk).unwrap();
+    fs::write(&boot, vec![0x42; 4096]).unwrap();
+    fs::write(&rpmb, vec![0; 4096]).unwrap();
+    for paths in [[&main, &boot, &rpmb], [&boot, &rpmb, &main]] {
+        let case = tempfile::tempdir().unwrap();
+        let mut input = request(case.path(), &main, None);
+        input.paths = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let originals = input.paths.clone();
+        let result = import_for_test(input).unwrap();
+        assert_eq!(result.paths.len(), 2);
+        assert_eq!(result.files, 2);
+        assert_eq!(result.original_paths, originals);
+        assert_eq!(
+            result
+                .warnings
+                .iter()
+                .filter(|w| w.contains("no supported filesystem"))
+                .count(),
+            2
+        );
+        for (path, (_, marker)) in result.paths.iter().zip(&expected) {
+            assert_eq!(
+                read_prefix(&Path::new(path).join("SHARED.TXT"), 512).unwrap(),
+                *marker
+            );
+        }
+    }
+    assert_eq!(
+        Sha256::digest(fs::read(main).unwrap()),
+        Sha256::digest(disk)
+    );
+    assert_eq!(fs::read(boot).unwrap(), vec![0x42; 4096]);
+    assert_eq!(fs::read(rpmb).unwrap(), vec![0; 4096]);
+}
+
+#[test]
+fn bundle_with_only_raw_images_still_fails_without_partial_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let boot = temp.path().join("boot.bin");
+    let rpmb = temp.path().join("rpmb.bin");
+    fs::write(&boot, vec![0x42; 4096]).unwrap();
+    fs::write(&rpmb, vec![0; 4096]).unwrap();
+    let case = tempfile::tempdir().unwrap();
+    let mut input = request(case.path(), &boot, None);
+    input.paths.push(rpmb.to_string_lossy().into_owned());
+    let error = import_for_test(input).err().unwrap();
+    assert!(error.contains("No supported filesystem images"));
+    assert!(!import_root(case.path(), "partition-test").unwrap().exists());
+}
+
+#[test]
+fn image_with_only_unformatted_gpt_partitions_does_not_abort_other_images() {
+    let (mut empty, _) = gpt();
+    for start in [2048, 8192] {
+        empty[start * SECTOR..(start + VOLUME_SECTORS as usize) * SECTOR].fill(0);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let unsupported = temp.path().join("unformatted-gpt.bin");
+    let main = temp.path().join("main.bin");
+    fs::write(&unsupported, empty).unwrap();
+    fs::write(&main, mbr().0).unwrap();
+    let case = tempfile::tempdir().unwrap();
+    let mut input = request(case.path(), &main, None);
+    input
+        .paths
+        .insert(0, unsupported.to_string_lossy().into_owned());
+    let result = import_for_test(input).unwrap();
+    assert_eq!(result.paths.len(), 2);
+    assert_eq!(result.files, 2);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.contains("no supported filesystem partitions")));
+}
+
+#[test]
+fn corrupt_recognized_standalone_volume_in_bundle_is_not_skipped() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main.bin");
+    let corrupt = temp.path().join("corrupt-fat.bin");
+    fs::write(&main, mbr().0).unwrap();
+    let mut volume = fat12(b"data");
+    volume[13] = 0;
+    fs::write(&corrupt, volume).unwrap();
+    let case = tempfile::tempdir().unwrap();
+    let mut input = request(case.path(), &main, None);
+    input.paths.push(corrupt.to_string_lossy().into_owned());
+    let error = import_for_test(input).err().unwrap();
+    assert!(error.contains("corrupt FAT"));
+    assert!(!import_root(case.path(), "partition-test").unwrap().exists());
+}
+
+#[test]
+#[ignore = "requires CULTIVATOR_SMG550T1_DIR physical image bundle"]
+fn real_samsung_physical_bundle_matches_tsk_filesystems_and_content() {
+    let source = PathBuf::from(std::env::var("CULTIVATOR_SMG550T1_DIR").unwrap());
+    let case = tempfile::tempdir().unwrap();
+    let main = source.join("blk0_mmcblk0.bin");
+    let mut input = request(case.path(), &main, None);
+    input.paths.extend(
+        [
+            "blk8_mmcblk0boot0.bin",
+            "blk16_mmcblk0boot1.bin",
+            "blk24_mmcblk0rpmb.bin",
+        ]
+        .iter()
+        .map(|name| source.join(name).to_string_lossy().into_owned()),
+    );
+    let result = import_for_test(input).unwrap();
+    assert_eq!(result.paths.len(), 6);
+    assert_eq!(result.files, 15301);
+    assert_eq!(result.original_paths.len(), 4);
+    for number in [3, 4, 17, 19, 20, 21] {
+        assert!(result
+            .paths
+            .iter()
+            .any(|p| p.ends_with(&format!("partition-{number}"))));
+    }
+    let system = result
+        .paths
+        .iter()
+        .find(|p| p.ends_with("partition-19"))
+        .unwrap();
+    let build = indexed_entries(Path::new(system), true)
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.evidence_path == "/build.prop")
+        .unwrap()
+        .local_path
+        .unwrap();
+    let prefix = read_prefix(&build, 4096).unwrap();
+    // Independent Autopsy-bundled TSK result on the same source, first 4096 bytes.
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&prefix)),
+        "493c6b925579532b18ed447362c96cb44cdb14cf87e0f32917baf29012dc6b07"
+    );
+    let local = ensure_local(&build, &AtomicBool::new(false)).unwrap();
+    let bytes = fs::read(local).unwrap();
+    assert_eq!(bytes.len(), 4503);
+    assert_eq!(&bytes[..prefix.len()], prefix);
+    eprintln!("Samsung bundle: imported {} files across {} filesystems; all four original sources retained; SYSTEM content matches TSK", result.files, result.paths.len());
+}
+
+#[test]
 fn extended_mbr_logical_partitions_import_without_container() {
     let (bytes, expected) = extended();
     check_volumes(bytes, &expected);

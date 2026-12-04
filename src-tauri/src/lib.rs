@@ -1930,7 +1930,8 @@ fn build_tree_node(path: &Path, depth: usize) -> Result<DirectoryTreeNode, Strin
         };
         return Ok(DirectoryTreeNode {
             id: path.to_string_lossy().into_owned(),
-            name: display_name(path),
+            name: metadata.evidence_path.rsplit('/').find(|part| !part.is_empty())
+                .map(str::to_owned).unwrap_or_else(|| display_name(path)),
             path: path.to_string_lossy().into_owned(),
             kind: if metadata.metadata.kind == inodex::filesystem::FileKind::Directory {
                 EntryKind::Directory
@@ -2355,9 +2356,10 @@ fn build_directory_entry(path: &Path) -> Result<DirectoryEntry, String> {
     if let Some(file) = evidence::indexed_metadata(path)? {
         let directory = file.metadata.kind == inodex::filesystem::FileKind::Directory;
         return Ok(DirectoryEntry {
-            display_path: None,
+            display_path: Some(file.evidence_path.clone()),
             id: path.to_string_lossy().into_owned(),
-            name: display_name(path),
+            name: file.evidence_path.rsplit('/').find(|part| !part.is_empty())
+                .map(str::to_owned).unwrap_or_else(|| display_name(path)),
             path: path.to_string_lossy().into_owned(),
             kind: if directory {
                 EntryKind::Directory

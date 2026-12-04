@@ -14,6 +14,10 @@ pub(crate) struct IndexedFile {
     pub metadata: Metadata,
     #[serde(default)]
     source_state: Option<SourceState>,
+    #[serde(default)]
+    // Filesystem IDs preserve identity even when distinct raw names have the
+    // same lossy display spelling. Older manifests still resolve their paths.
+    read_by_id: bool,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -300,9 +304,11 @@ fn reader(file: &IndexedFile) -> Result<mpsc::SyncSender<Operation>, String> {
                     }
                 };
                 let result = (|| {
-                    let id = filesystem
-                        .resolve(&entry.evidence_path)
-                        .map_err(|e| e.to_string())?;
+                    let id = if entry.read_by_id {
+                        entry.metadata.id
+                    } else {
+                        filesystem.resolve(&entry.evidence_path).map_err(|e| e.to_string())?
+                    };
                     let actual = filesystem.metadata(id).map_err(|e| e.to_string())?;
                     if actual.size != entry.metadata.size || actual.id != entry.metadata.id {
                         return Err("Evidence changed since import; reimport the source".into());

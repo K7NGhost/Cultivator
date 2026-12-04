@@ -20,6 +20,9 @@ use std::{
 use tauri::Emitter;
 mod access;
 #[cfg(test)]
+mod filename_tests;
+mod names;
+#[cfg(test)]
 mod partition_tests;
 pub(crate) use access::{
     ensure_family, ensure_family_checked, ensure_local, ensure_local_checked, indexed_entries,
@@ -141,8 +144,7 @@ fn import_root(case: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(imports.join(id))
 }
 
-// Refuse unrepresentable names rather than silently renaming evidence and
-// breaking companion-file lookups (SQLite WAL, browser profiles, etc.).
+// Validate host aliases; original evidence names remain in the manifest.
 fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name == "."
@@ -176,6 +178,18 @@ fn walk(
     control: &mut Control,
 ) -> Result<(), String> {
     let source_state = access::source_state(Path::new(source))?;
+    // FAT/exFAT IDs refer to directory slots populated by path traversal.
+    // Native inode/index readers can reopen IDs without that warm-up, which
+    // also avoids ambiguous or non-UTF-8 original path spellings.
+    let read_by_id = destination.is_some()
+        && matches!(
+            filesystem,
+            FileSystem::Ntfs(_)
+                | FileSystem::Qnx6(_)
+                | FileSystem::Ext(_)
+                | FileSystem::Snapshot(_)
+                | FileSystem::Indexed(_)
+        );
     let root_metadata = filesystem
         .metadata(filesystem.info().root_id)
         .map_err(|e| e.to_string())?;
@@ -191,6 +205,7 @@ fn walk(
         0usize,
     )];
     let mut visited = HashSet::new();
+    let mut aliased = 0u64;
     while let Some((parent, original, relative, depth)) = pending.pop() {
         control.check()?;
         if depth > 256 {
@@ -199,25 +214,25 @@ fn walk(
         if !visited.insert(parent) {
             continue;
         }
-        let mut names = HashSet::new();
-        for entry in filesystem
+        let entries = filesystem
             .read_dir(parent)
-            .map_err(|e| format!("Read {source}:{original}: {e}"))?
-        {
+            .map_err(|e| format!("Read {source}:{original}: {e}"))?;
+        let local_names = if destination.is_some() {
+            names::working_names(&entries)?
+        } else {
+            entries.iter().map(|entry| entry.name.clone()).collect()
+        };
+        for (entry, local_name) in entries.into_iter().zip(local_names) {
             control.report(result.files, result.bytes, &original)?;
             let evidence_path = format!("{original}/{}", entry.name);
-            let child = relative.join(&entry.name);
+            let child = relative.join(&local_name);
             let metadata = filesystem.metadata(entry.id).map_err(|e| e.to_string())?;
             let readable = matches!(entry.kind, FileKind::Directory | FileKind::File);
             // Links and special files are manifest-only: their original names never
             // become Windows paths and cannot collide with staged working copies.
             if destination.is_some() && readable {
-                validate_name(&entry.name)?;
-                if !names.insert(entry.name.to_lowercase()) {
-                    return Err(format!(
-                        "Case-insensitive filename collision at {evidence_path}"
-                    ));
-                }
+                validate_name(&local_name)?;
+                aliased += u64::from(local_name != entry.name);
             }
             let local = destination.unwrap_or(host_root).join(&child);
             serde_json::to_writer(
@@ -226,6 +241,7 @@ fn walk(
                     "source": source, "partition": partition, "evidencePath": evidence_path,
                     "localPath": readable.then(|| display_path(&local)),
                     "metadata": metadata, "entry": entry, "sourceState": source_state,
+                    "readById": read_by_id,
                 }),
             )
             .map_err(|e| e.to_string())?;
@@ -249,6 +265,9 @@ fn walk(
                 _ => {}
             }
         }
+    }
+    if aliased > 0 {
+        result.warnings.push(format!("{source}, partition {partition:?}: {aliased} evidence names use Windows-safe working-copy aliases. Original paths and name bytes are preserved in the manifest."));
     }
     Ok(())
 }
@@ -377,6 +396,10 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
                         result.paths.push(display_path(&destination));
                     }
                     if result.paths.len() == roots_before {
+                        if request.paths.len() > 1 && request.partition.is_none() {
+                            result.warnings.push(format!("Skipped image {source}: no supported filesystem partitions. Original source reference retained."));
+                            continue;
+                        }
                         return Err(format!(
                             "No supported filesystem partitions found in {source}. {}",
                             result
@@ -390,8 +413,14 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
                     if request.partition.is_some() {
                         return Err("Source has no partition table; leave partition blank".into());
                     }
-                    let mut filesystem = FileSystem::with_limits(&mut image, limits())
-                        .map_err(|e| format!("Read {source}: {e}"))?;
+                    let mut filesystem = match FileSystem::with_limits(&mut image, limits()) {
+                        Ok(filesystem) => filesystem,
+                        Err(inodex::Error::Unsupported(reason)) if request.paths.len() > 1 => {
+                            result.warnings.push(format!("Skipped image {source}: no supported filesystem could be opened ({reason}). Original source reference retained."));
+                            continue;
+                        }
+                        Err(error) => return Err(format!("Read {source}: {error}")),
+                    };
                     let destination = root.join(format!("source-{index}-volume"));
                     fs::create_dir(&destination).map_err(|e| e.to_string())?;
                     walk(
@@ -409,6 +438,9 @@ fn import(request: ImportRequest, control: &mut Control) -> Result<ImportResult,
             }
         }
         control.check()?;
+        if result.paths.is_empty() {
+            return Err(format!("No supported filesystem images found. Boot and RPMB dumps may contain raw data rather than filesystems; add them as logical files for raw-file inspection. {}", result.warnings.last().map(String::as_str).unwrap_or_default()));
+        }
         manifest.flush().map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(
             File::create(root.join("source.json")).map_err(|e| e.to_string())?,
