@@ -264,7 +264,7 @@ fn with_filesystem<T>(
 ) -> Result<T, String> {
     let mut image = Image::open(&file.source).map_err(|e| format!("Open {}: {e}", file.source))?;
     if let Some(number) = file.partition {
-        let table = PartitionTable::read(&mut image)
+        let table = PartitionTable::read_forensic(&mut image)
             .map_err(|e| e.to_string())?
             .ok_or("Evidence partition table changed")?;
         let mut volume = table
