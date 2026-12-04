@@ -4,10 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { CheckCircle2, Files, FolderOpen, Play, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "react-toastify";
+import { cn } from "@/lib/utils";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Stepper,
   StepperContent,
@@ -29,33 +28,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import type { CaseRecord } from "@/features/cases";
 import {
   createDataSource,
-  notifyDataSourcesChanged,
 } from "../services/dataSourceRepository";
 import type {
-  DataSourceRecord,
-  DataSourcePlugin,
-  DataSourcePluginTarget,
   DataSourceType,
 } from "../model/types";
-import {
-  archiveExtractorPluginId,
-  cancelDatasourcePluginRun,
-  listPythonPlugins,
-  pluginRunUpdatedDatasourcePaths,
-  runDatasourcePlugins,
-} from "@/features/plugins";
-import {
-  createPluginRunId,
-  showPluginRunFailedToast,
-  showPluginRunFinishedToasts,
-  showPluginRunStartedToast,
-} from "@/features/plugins";
-import type { PythonPlugin } from "@/features/plugins";
-import { cn } from "@/lib/utils";
+import { DatasourcePluginPicker, useDatasourcePluginSelection, queueDatasourcePlugins } from "@/features/plugins";
 
 type DataSourceWizardDialogProps = {
   activeCase: CaseRecord | null;
@@ -82,19 +62,6 @@ const dataSourceTypes: Array<{
   },
 ];
 
-const pluginTargetFilters: Array<{
-  target: DataSourcePluginTarget | "all";
-  label: string;
-}> = [
-  { target: "all", label: "All" },
-  { target: "android", label: "Android" },
-  { target: "ios", label: "iOS" },
-  { target: "windows", label: "Windows" },
-  { target: "macos", label: "macOS" },
-  { target: "infotainment", label: "Infotainment" },
-  { target: "other", label: "Other" },
-];
-
 const steps: Array<{ step: WizardStep; title: string; description: string }> = [
   { step: 1, title: "Name", description: "Label the datasource" },
   { step: 2, title: "Type", description: "Choose the source type" },
@@ -114,76 +81,6 @@ function getPathName(path: string) {
   const normalizedPath = path.replace(/\\/g, "/");
   const pathParts = normalizedPath.split("/").filter(Boolean);
   return pathParts[pathParts.length - 1] ?? normalizedPath;
-}
-
-function getPluginTargetLabel(target: DataSourcePluginTarget) {
-  return (
-    pluginTargetFilters.find((pluginTargetFilter) => pluginTargetFilter.target === target)
-      ?.label ?? "Other"
-  );
-}
-
-function runDatasourcePluginsInBackground(input: {
-  activeCase: CaseRecord;
-  datasource: DataSourceRecord;
-  pluginIds: string[];
-  pluginMap: Map<string, PythonPlugin>;
-}) {
-  if (input.pluginIds.length === 0) {
-    return;
-  }
-
-  const runId = createPluginRunId();
-  const toastId = showPluginRunStartedToast({
-    datasourceName: input.datasource.name,
-    jobs: input.pluginIds.map((pluginId) => ({
-      pluginId,
-      pluginName: input.pluginMap.get(pluginId)?.name ?? pluginId,
-    })),
-    onCancel: async () => {
-      await cancelDatasourcePluginRun(runId);
-    },
-    pluginCount: input.pluginIds.length,
-    runId,
-  });
-
-  void runDatasourcePlugins({
-    caseDatabasePath: input.activeCase.databasePath,
-    caseFolderPath: input.activeCase.folderPath,
-    datasourceId: input.datasource.id,
-    pluginIds: input.pluginIds,
-    runId,
-  })
-    .then((summary) => {
-      showPluginRunFinishedToasts({
-        datasourceName: input.datasource.name,
-        pluginMap: input.pluginMap,
-        runId,
-        summary,
-        toastId,
-      });
-      if (pluginRunUpdatedDatasourcePaths(summary)) {
-        notifyDataSourcesChanged(input.activeCase.id);
-      }
-    })
-    .catch((caughtError: unknown) => {
-      showPluginRunFailedToast({
-        datasourceName: input.datasource.name,
-        error: caughtError,
-        runId,
-        toastId,
-      });
-    });
-}
-
-function isDeferredUntilExplicitDatasourceRun(pluginId: string) {
-  return pluginId === archiveExtractorPluginId;
-}
-
-function getImportRunnablePluginIds(pluginIds: string[]) {
-  return pluginIds.filter(
-    (pluginId) => !isDeferredUntilExplicitDatasourceRun(pluginId),
-  );
 }
 
 export function DataSourceWizardDialog({
@@ -206,18 +103,8 @@ export function DataSourceWizardDialog({
     });
     return () => { void subscription.then((unlisten) => unlisten()); };
   }, [importId]);
-  const [pluginFilter, setPluginFilter] = useState("");
-  const [pluginTargetFilter, setPluginTargetFilter] = useState<
-    DataSourcePluginTarget | "all"
-  >("all");
-  const [activePluginId, setActivePluginId] = useState("");
-  const [availablePlugins, setAvailablePlugins] = useState<DataSourcePlugin[]>(
-    [],
-  );
-  const [isPluginsLoading, setIsPluginsLoading] = useState(false);
-  const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>(
-    [],
-  );
+  const { availablePlugins, selectedPluginIds, setSelectedPluginIds, pluginOptionValues,
+    setPluginOptionValues, isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(isOpen);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const selectedPlugins = useMemo(() => {
@@ -225,38 +112,6 @@ export function DataSourceWizardDialog({
       selectedPluginIds.includes(plugin.id),
     );
   }, [availablePlugins, selectedPluginIds]);
-  const selectedPluginsRunOnImport = useMemo(() => {
-    return selectedPlugins.filter(
-      (plugin) => !isDeferredUntilExplicitDatasourceRun(plugin.id),
-    );
-  }, [selectedPlugins]);
-  const visiblePlugins = useMemo(() => {
-    const normalizedFilter = pluginFilter.trim().toLowerCase();
-
-    return availablePlugins.filter((plugin) => {
-      if (pluginTargetFilter !== "all" && plugin.target !== pluginTargetFilter) {
-        return false;
-      }
-
-      if (!normalizedFilter) {
-        return true;
-      }
-
-      return (
-        plugin.name.toLowerCase().includes(normalizedFilter) ||
-        plugin.description.toLowerCase().includes(normalizedFilter) ||
-        getPluginTargetLabel(plugin.target).toLowerCase().includes(normalizedFilter)
-      );
-    });
-  }, [availablePlugins, pluginFilter, pluginTargetFilter]);
-  const activePlugin =
-    availablePlugins.find((plugin) => plugin.id === activePluginId) ??
-    visiblePlugins[0] ??
-    null;
-  const pluginMap = useMemo(
-    () => new Map(availablePlugins.map((plugin) => [plugin.id, plugin])),
-    [availablePlugins],
-  );
   const canContinue =
     (step === 1 && name.trim().length > 0) ||
     step === 2 ||
@@ -272,9 +127,7 @@ export function DataSourceWizardDialog({
     setImageInfo("");
     setImportId("");
     setImportProgress("Opening evidence…");
-    setPluginFilter("");
-    setPluginTargetFilter("all");
-    setActivePluginId("");
+    setPluginOptionValues({});
     setSelectedPluginIds([]);
     setError(null);
     setIsSaving(false);
@@ -285,60 +138,6 @@ export function DataSourceWizardDialog({
     setType(nextType);
     setSelectedPluginIds([]);
   }
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    let isCurrent = true;
-
-    setIsPluginsLoading(true);
-    listPythonPlugins()
-      .then((plugins) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        setAvailablePlugins(plugins);
-        setSelectedPluginIds((currentPluginIds) => {
-          const installedPluginIds = new Set(plugins.map((plugin) => plugin.id));
-          return currentPluginIds.filter((pluginId) =>
-            installedPluginIds.has(pluginId),
-          );
-        });
-
-        if (plugins[0]) {
-          setActivePluginId((currentPluginId) =>
-            plugins.some((plugin) => plugin.id === currentPluginId)
-              ? currentPluginId
-              : plugins[0].id,
-          );
-        }
-      })
-      .catch((caughtError) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        setError(
-          caughtError instanceof Error
-            ? caughtError.message
-            : String(caughtError),
-        );
-        setAvailablePlugins([]);
-        setSelectedPluginIds([]);
-      })
-      .finally(() => {
-        if (isCurrent) {
-          setIsPluginsLoading(false);
-        }
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [isOpen]);
 
   function addSelectedPaths(nextPaths: string[]) {
     setPaths((currentPaths) =>
@@ -380,16 +179,6 @@ export function DataSourceWizardDialog({
     setPaths((currentPaths) =>
       currentPaths.filter((currentPath) => currentPath !== pathToRemove),
     );
-  }
-
-  function togglePlugin(plugin: DataSourcePlugin, isChecked: boolean) {
-    setSelectedPluginIds((currentPluginIds) => {
-      if (isChecked) {
-        return Array.from(new Set([...currentPluginIds, plugin.id]));
-      }
-
-      return currentPluginIds.filter((pluginId) => pluginId !== plugin.id);
-    });
   }
 
   async function finishWizard() {
@@ -440,21 +229,16 @@ export function DataSourceWizardDialog({
           { autoClose: false, closeOnClick: false },
         );
       }
-      const importRunnablePluginIds = getImportRunnablePluginIds(
-        createdDatasource.pluginIds,
-      );
-      const pluginMapSnapshot = new Map(pluginMap);
-
+      const pluginIds = createdDatasource.pluginIds;
+      const pluginOptions = pluginOptionValues;
+      const plugins = availablePlugins;
       resetWizard();
       onOpenChange(false);
 
-      if (importRunnablePluginIds.length > 0) {
-        runDatasourcePluginsInBackground({
-          activeCase: activeCaseSnapshot,
-          datasource: createdDatasource,
-          pluginIds: importRunnablePluginIds,
-          pluginMap: pluginMapSnapshot,
-        });
+      if (pluginIds.length > 0) {
+        // Submission/monitoring failures are reported by the shared run service.
+        void queueDatasourcePlugins({ activeCase: activeCaseSnapshot, datasource: createdDatasource,
+          plugins, pluginIds, pluginOptions }).catch(() => {});
       }
     } catch (caughtError) {
       setError(
@@ -479,7 +263,7 @@ export function DataSourceWizardDialog({
         }
       }}
     >
-      <DialogContent className="max-w-[calc(100%-2rem)] gap-0 p-0 sm:max-w-5xl">
+      <DialogContent className="max-w-[calc(100%-2rem)] gap-0 p-0 sm:max-w-7xl">
         <DialogHeader className="border-b px-3 py-2">
           <DialogTitle className="text-sm">Add Datasource</DialogTitle>
           <DialogDescription className="text-xs">
@@ -672,163 +456,19 @@ export function DataSourceWizardDialog({
               </StepperContent>
 
               <StepperContent value={4}>
-                <div className="grid h-[32rem] min-h-0 grid-cols-[minmax(0,1fr)_18rem] gap-2">
-                  <div className="flex min-h-0 min-w-0 flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-xs font-medium uppercase text-muted-foreground">
-                        Plugins
-                      </div>
-                      <Badge
-                        variant="secondary"
-                        className="h-5 rounded-sm text-[11px]"
-                      >
-                      {selectedPlugins.length} selected
-                    </Badge>
-                  </div>
-                    <Input
-                      className="h-8 text-xs"
-                      value={pluginFilter}
-                      placeholder="Filter plugins"
-                      onChange={(event) => setPluginFilter(event.target.value)}
-                    />
-                    <div className="flex flex-wrap gap-1">
-                      {pluginTargetFilters.map((pluginTarget) => {
-                        const isSelected =
-                          pluginTargetFilter === pluginTarget.target;
-
-                        return (
-                          <Button
-                            key={pluginTarget.target}
-                            type="button"
-                            variant={isSelected ? "secondary" : "outline"}
-                            size="xs"
-                            className="h-7 rounded-sm px-2 text-[11px]"
-                            onClick={() => setPluginTargetFilter(pluginTarget.target)}
-                          >
-                            {pluginTarget.label}
-                          </Button>
-                        );
-                      })}
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-auto rounded-sm border">
-                    {visiblePlugins.length > 0 ? (
-                        <div className="divide-y">
-                          {visiblePlugins.map((plugin) => {
-                            const isSelected = selectedPluginIds.includes(
-                              plugin.id,
-                            );
-                            const isActive = activePlugin?.id === plugin.id;
-
-                            return (
-                              <label
-                                key={plugin.id}
-                                className={cn(
-                                  "grid cursor-pointer grid-cols-[auto_1fr] items-start gap-2 px-2 py-1.5 text-xs hover:bg-accent",
-                                  isActive && "bg-accent",
-                                )}
-                                onClick={() => setActivePluginId(plugin.id)}
-                              >
-                                <Checkbox
-                                  checked={isSelected}
-                                  onCheckedChange={(checked) => {
-                                    togglePlugin(plugin, checked === true);
-                                  }}
-                                />
-                                <span className="min-w-0">
-                                  <span className="block truncate font-medium">
-                                    {plugin.name}
-                                  </span>
-                                  <span className="flex min-w-0 items-center gap-1">
-                                    <Badge
-                                      variant="secondary"
-                                      className="h-4 shrink-0 rounded-sm px-1 text-[10px]"
-                                    >
-                                      {getPluginTargetLabel(plugin.target)}
-                                    </Badge>
-                                    <span className="block truncate text-[11px] text-muted-foreground">
-                                      {plugin.description}
-                                    </span>
-                                  </span>
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                    ) : (
-                      <div className="grid h-full place-items-center px-3 text-center text-xs text-muted-foreground">
-                        {isPluginsLoading
-                          ? "Loading plugins"
-                          : "No plugins match the filter."}
-                      </div>
-                    )}
-                    </div>
-                  </div>
-
-                  <div className="flex min-h-0 min-w-0 flex-col rounded-sm border">
-                    <div className="border-b px-2 py-1.5">
-                      <div className="text-xs font-medium uppercase text-muted-foreground">
-                        Options
-                      </div>
-                    </div>
-                    {activePlugin ? (
-                      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2 text-xs">
-                        <div className="min-w-0">
-                          <div className="truncate font-medium">
-                            {activePlugin.name}
-                          </div>
-                          <div className="mt-1 flex items-center gap-1">
-                            <Badge
-                              variant="secondary"
-                              className="h-4 rounded-sm px-1 text-[10px]"
-                            >
-                              {getPluginTargetLabel(activePlugin.target)}
-                            </Badge>
-                            <span className="truncate text-[11px] text-muted-foreground">
-                              {activePlugin.id}
-                            </span>
-                          </div>
-                        </div>
-
-                        <p className="text-[11px] text-muted-foreground">
-                          {activePlugin.description}
-                        </p>
-
-                        <label className="flex items-center gap-2 rounded-sm border px-2 py-1.5">
-                          <Checkbox
-                            checked={selectedPluginIds.includes(
-                              activePlugin.id,
-                            )}
-                            onCheckedChange={(checked) => {
-                              togglePlugin(activePlugin, checked === true);
-                            }}
-                          />
-                          <span>
-                            {isDeferredUntilExplicitDatasourceRun(activePlugin.id)
-                              ? "Add to datasource"
-                              : "Run on import"}
-                          </span>
-                        </label>
-
-                        <Separator />
-
-                        <div className="grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1">
-                          <div className="text-muted-foreground">Case</div>
-                          <div className="truncate">{name || "Untitled"}</div>
-                          <div className="text-muted-foreground">Sources</div>
-                          <div>{paths.length}</div>
-                        </div>
-
-                        <div className="mt-auto rounded-sm border border-dashed px-2 py-2 text-[11px] text-muted-foreground">
-                          This plugin does not expose configurable options yet.
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="grid flex-1 place-items-center px-3 text-center text-xs text-muted-foreground">
-                        Select a plugin to view options.
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <DatasourcePluginPicker
+                  className="h-[32rem]"
+                  plugins={availablePlugins}
+                  selectedPluginIds={selectedPluginIds}
+                  setSelectedPluginIds={setSelectedPluginIds}
+                  pluginOptionValues={pluginOptionValues}
+                  setPluginOptionValues={setPluginOptionValues}
+                  datasourceName={name || "Untitled"}
+                  sourceCount={paths.length}
+                  isPluginsLoading={isPluginsLoading}
+                  error={pluginLoadError}
+                  disabled={isSaving}
+                />
               </StepperContent>
             </StepperPanel>
           </section>
@@ -869,19 +509,19 @@ export function DataSourceWizardDialog({
               type="button"
               size="xs"
               className="h-7 rounded-sm px-2 text-xs"
-              disabled={!activeCase || isSaving}
+              disabled={!activeCase || isSaving || isPluginsLoading}
               onClick={() => {
                 void finishWizard();
               }}
             >
-              {selectedPluginsRunOnImport.length > 0 ? (
+              {selectedPlugins.length > 0 ? (
                 <Play className="size-3.5" aria-hidden="true" />
               ) : (
                 <CheckCircle2 className="size-3.5" aria-hidden="true" />
               )}
               {isSaving
                 ? "Adding..."
-                : selectedPluginsRunOnImport.length > 0
+                : selectedPlugins.length > 0
                   ? "Add & run plugins"
                   : "Add datasource"}
             </Button>

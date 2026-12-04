@@ -3,9 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useLocation } from "react-router-dom";
 import { AlertCircle, Plus, Play, Search } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -24,13 +22,11 @@ import { Separator } from "@/components/ui/separator";
 import { useCases } from "@/features/cases";
 import {
   listDataSources,
-  notifyDataSourcesChanged,
   removeDataSource,
   subscribeToDataSourcesChanged,
 } from "@/features/datasources";
 import { DataSourceWizardDialog } from "@/features/datasources/components/DataSourceWizardDialog";
 import type {
-  DataSourcePluginTarget,
   DataSourceRecord,
 } from "@/features/datasources";
 import {
@@ -57,54 +53,10 @@ import {
   type FileTagRecord,
   type FileTagSummary,
 } from "../services/fileTagRepository";
-import {
-  cancelDatasourcePluginRun,
-  listPythonPlugins,
-  pluginRunUpdatedDatasourcePaths,
-  submitDatasourcePlugins,
-  waitForPluginRun,
-} from "@/features/plugins";
-import {
-  createPluginRunId,
-  showPluginRunFailedToast,
-  showPluginRunFinishedToasts,
-  showPluginRunStartedToast,
-} from "@/features/plugins";
-import type { PythonPlugin } from "@/features/plugins";
-import { cn } from "@/lib/utils";
+import { DatasourcePluginPicker, useDatasourcePluginSelection, queueDatasourcePlugins } from "@/features/plugins";
 import { notifyFilesWorkspaceReady } from "../events/workspaceReadiness";
 import { isBrowsableDirectory, isBrowsableZip, isZipDirectory, loadArchiveDirectory } from "../services/archiveBrowser";
 import { resolveFileLocation } from "../services/fileLocation";
-
-function getPluginTargetLabel(target: PythonPlugin["target"]) {
-  switch (target) {
-    case "android":
-      return "Android";
-    case "ios":
-      return "iOS";
-    case "windows":
-      return "Windows";
-    case "macos":
-      return "macOS";
-    case "infotainment":
-      return "Infotainment";
-    case "other":
-      return "Other";
-  }
-}
-
-const pluginTargetFilters: Array<{
-  target: DataSourcePluginTarget | "all";
-  label: string;
-}> = [
-  { target: "all", label: "All" },
-  { target: "infotainment", label: "Infotainment" },
-  { target: "android", label: "Android" },
-  { target: "ios", label: "iOS" },
-  { target: "windows", label: "Windows" },
-  { target: "macos", label: "macOS" },
-  { target: "other", label: "Other" },
-];
 
 type FileViewIndex = {
   entries: Record<string, EvidenceDirectoryEntry[]>;
@@ -195,21 +147,13 @@ export function FilesPage() {
   const [fileViewDataSourceId, setFileViewDataSourceId] = useState("all");
   const [pluginRunDataSource, setPluginRunDataSource] =
     useState<DataSourceRecord | null>(null);
-  const [availablePlugins, setAvailablePlugins] = useState<PythonPlugin[]>([]);
-  const [selectedRunPluginIds, setSelectedRunPluginIds] = useState<string[]>([]);
-  const [pluginOptionValues, setPluginOptionValues] = useState<
-    Record<string, Record<string, string>>
-  >({});
-  const [activeRunPluginId, setActiveRunPluginId] = useState("");
-  const [pluginFilter, setPluginFilter] = useState("");
-  const [pluginTargetFilter, setPluginTargetFilter] = useState<
-    DataSourcePluginTarget | "all"
-  >("all");
+  const { availablePlugins, selectedPluginIds: selectedRunPluginIds,
+    setSelectedPluginIds: setSelectedRunPluginIds, pluginOptionValues, setPluginOptionValues,
+    isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(Boolean(pluginRunDataSource), pluginRunDataSource?.pluginIds);
   const [isDataSourcesLoading, setIsDataSourcesLoading] = useState(false);
   const [isEntriesLoading, setIsEntriesLoading] = useState(false);
   const [isFileViewPageLoading, setIsFileViewPageLoading] = useState(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
-  const [isPluginsLoading, setIsPluginsLoading] = useState(false);
   const [isRunningPlugins, setIsRunningPlugins] = useState(false);
   const [isDataSourceWizardOpen, setIsDataSourceWizardOpen] = useState(false);
   const [dataSourceRefreshKey, setDataSourceRefreshKey] = useState(0);
@@ -235,37 +179,6 @@ export function FilesPage() {
 
     return Array.from(new Set(roots));
   }, [dataSources, fileViewDataSourceId, listing?.rootPath]);
-  const visiblePlugins = useMemo(() => {
-    const normalizedFilter = pluginFilter.trim().toLowerCase();
-
-    const targetMatches = (plugin: PythonPlugin) =>
-      pluginTargetFilter === "all" || plugin.target === pluginTargetFilter;
-
-    if (!normalizedFilter) {
-      return availablePlugins.filter(targetMatches);
-    }
-
-    return availablePlugins.filter((plugin) => {
-      if (!targetMatches(plugin)) {
-        return false;
-      }
-
-      return (
-        plugin.name.toLowerCase().includes(normalizedFilter) ||
-        plugin.type.toLowerCase().includes(normalizedFilter) ||
-        plugin.description.toLowerCase().includes(normalizedFilter) ||
-        plugin.id.toLowerCase().includes(normalizedFilter)
-      );
-    });
-  }, [availablePlugins, pluginFilter, pluginTargetFilter]);
-  const activeRunPlugin =
-    visiblePlugins.find((plugin) => plugin.id === activeRunPluginId) ??
-    visiblePlugins[0] ??
-    null;
-  const pluginMap = useMemo(() => {
-    return new Map(availablePlugins.map((plugin) => [plugin.id, plugin]));
-  }, [availablePlugins]);
-
   useLayoutEffect(() => {
     setSelectedDirectory(listing?.tree ?? null);
     setVisibleEntries(listing?.entries ?? []);
@@ -1185,154 +1098,28 @@ export function FilesPage() {
     }
 
     setPluginRunDataSource(dataSource);
-    setSelectedRunPluginIds(dataSource.pluginIds);
-    setPluginOptionValues(
-      Object.fromEntries(
-        availablePlugins.map((plugin) => [
-          plugin.id,
-          Object.fromEntries(
-            (plugin.options ?? []).map((option) => [
-              option.id,
-              option.defaultValue,
-            ]),
-          ),
-        ]),
-      ),
-    );
-    setPluginFilter("");
     setDataSourceError(null);
-  }
-
-  function toggleRunPlugin(plugin: PythonPlugin, isSelected: boolean) {
-    setSelectedRunPluginIds((currentPluginIds) => {
-      if (isSelected) {
-        return currentPluginIds.includes(plugin.id)
-          ? currentPluginIds
-          : [...currentPluginIds, plugin.id];
-      }
-
-      return currentPluginIds.filter((pluginId) => pluginId !== plugin.id);
-    });
   }
 
   async function runSelectedPlugins() {
-    if (!activeCase || !pluginRunDataSource) {
-      return;
-    }
-
-    const runDataSource = pluginRunDataSource;
-    const runPluginIds = selectedRunPluginIds;
-
-    if (runPluginIds.length === 0) {
+    if (!activeCase || !pluginRunDataSource || isPluginsLoading) return;
+    if (selectedRunPluginIds.length === 0) {
       setDataSourceError("Select at least one plugin to run.");
       return;
     }
-
     setIsRunningPlugins(true);
     setDataSourceError(null);
-    const runId = createPluginRunId();
-    const toastId = showPluginRunStartedToast({
-      datasourceName: runDataSource.name,
-      jobs: runPluginIds.map((pluginId) => ({
-        pluginId,
-        pluginName: pluginMap.get(pluginId)?.name ?? pluginId,
-      })),
-      onCancel: async () => {
-        await cancelDatasourcePluginRun(runId);
-      },
-      pluginCount: runPluginIds.length,
-      runId,
-    });
+    const datasource = pluginRunDataSource;
     setPluginRunDataSource(null);
-
     try {
-      const submission = await submitDatasourcePlugins({
-        caseDatabasePath: activeCase.databasePath,
-        caseFolderPath: activeCase.folderPath,
-        datasourceId: runDataSource.id,
-        pluginIds: runPluginIds,
-        pluginOptions: pluginOptionValues,
-        runId,
-      }).finally(() => setIsRunningPlugins(false));
-      const summary = await waitForPluginRun(activeCase.databasePath, submission.runId);
-      showPluginRunFinishedToasts({
-        datasourceName: runDataSource.name,
-        pluginMap,
-        runId,
-        summary,
-        toastId,
-      });
-      if (pluginRunUpdatedDatasourcePaths(summary)) {
-        notifyDataSourcesChanged(activeCase.id);
-      }
-    } catch (caughtError) {
-      showPluginRunFailedToast({
-        datasourceName: runDataSource.name,
-        error: caughtError,
-        runId,
-        toastId,
-      });
-      setDataSourceError(
-        caughtError instanceof Error
-          ? caughtError.message
-          : String(caughtError),
-      );
+      await queueDatasourcePlugins({ activeCase, datasource, plugins: availablePlugins,
+        pluginIds: selectedRunPluginIds, pluginOptions: pluginOptionValues });
+    } catch (error) {
+      setDataSourceError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsRunningPlugins(false);
     }
   }
-
-  useEffect(() => {
-    if (!pluginRunDataSource) {
-      return;
-    }
-
-    let isCurrent = true;
-
-    setIsPluginsLoading(true);
-    listPythonPlugins()
-      .then((plugins) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        setAvailablePlugins(plugins);
-        setSelectedRunPluginIds((currentPluginIds) => {
-          const installedPluginIds = new Set(plugins.map((plugin) => plugin.id));
-
-          return currentPluginIds.filter((pluginId) =>
-            installedPluginIds.has(pluginId),
-          );
-        });
-
-        if (plugins[0]) {
-          setActiveRunPluginId((currentPluginId) =>
-            plugins.some((plugin) => plugin.id === currentPluginId)
-              ? currentPluginId
-              : plugins[0].id,
-          );
-        }
-      })
-      .catch((caughtError) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        setDataSourceError(
-          caughtError instanceof Error
-            ? caughtError.message
-            : String(caughtError),
-        );
-        setAvailablePlugins([]);
-      })
-      .finally(() => {
-        if (isCurrent) {
-          setIsPluginsLoading(false);
-        }
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [pluginRunDataSource]);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
@@ -1496,8 +1283,6 @@ export function FilesPage() {
         onOpenChange={(isOpen) => {
           if (!isOpen) {
             setPluginRunDataSource(null);
-            setPluginFilter("");
-            setPluginTargetFilter("all");
           }
         }}
       >
@@ -1510,239 +1295,19 @@ export function FilesPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid h-[min(40rem,calc(100vh-10rem))] min-h-[30rem] grid-cols-[minmax(22rem,1fr)_minmax(20rem,0.8fr)] gap-2 p-2">
-            <div className="flex min-h-0 min-w-0 flex-col gap-2">
-              <div className="rounded-sm border">
-                <div className="flex h-8 items-center justify-between border-b px-2">
-                  <div className="text-xs font-medium uppercase text-muted-foreground">
-                    Plugins
-                  </div>
-                  <Badge variant="secondary" className="h-5 rounded-sm text-[11px]">
-                    {selectedRunPluginIds.length} selected
-                  </Badge>
-                </div>
-                <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-1 p-2">
-                  <Input
-                    className="h-8 rounded-sm text-xs"
-                    value={pluginFilter}
-                    placeholder="Filter by name, type, or id"
-                    onChange={(event) => setPluginFilter(event.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-7 rounded-sm px-2 text-xs"
-                    disabled={visiblePlugins.length === 0}
-                    onClick={() =>
-                      setSelectedRunPluginIds(
-                        visiblePlugins.map((plugin) => plugin.id),
-                      )
-                    }
-                  >
-                    Select All
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-7 rounded-sm px-2 text-xs"
-                    disabled={selectedRunPluginIds.length === 0}
-                    onClick={() => setSelectedRunPluginIds([])}
-                  >
-                    Unselect All
-                  </Button>
-                  <div className="col-span-3 flex flex-wrap gap-1">
-                    {pluginTargetFilters.map((targetFilter) => {
-                      const isSelected =
-                        pluginTargetFilter === targetFilter.target;
-
-                      return (
-                        <Button
-                          key={targetFilter.target}
-                          type="button"
-                          variant={isSelected ? "secondary" : "outline"}
-                          size="xs"
-                          className="h-7 rounded-sm px-2 text-[11px]"
-                          onClick={() => setPluginTargetFilter(targetFilter.target)}
-                        >
-                          {targetFilter.label}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-              <div className="min-h-0 flex-1 overflow-auto rounded-sm border">
-                {visiblePlugins.length > 0 ? (
-                  <div className="divide-y">
-                    {visiblePlugins.map((plugin) => {
-                      const isSelected = selectedRunPluginIds.includes(
-                        plugin.id,
-                      );
-                      const isActive = activeRunPlugin?.id === plugin.id;
-
-                      return (
-                        <label
-                          key={plugin.id}
-                          className={cn(
-                            "grid cursor-pointer grid-cols-[1rem_minmax(0,1fr)] items-start gap-2 px-2 py-2 text-xs hover:bg-accent",
-                            isActive && "bg-accent",
-                          )}
-                          onClick={() => setActiveRunPluginId(plugin.id)}
-                        >
-                          <Checkbox
-                            checked={isSelected}
-                            onCheckedChange={(checked) => {
-                              toggleRunPlugin(plugin, checked === true);
-                            }}
-                          />
-                          <span className="min-w-0 space-y-1">
-                            <span className="block truncate text-xs font-medium leading-none">
-                              {plugin.name}
-                            </span>
-                            <span className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-1 text-[11px] leading-tight">
-                              <Badge
-                                variant="secondary"
-                                className="h-4 shrink-0 rounded-sm px-1 text-[10px]"
-                              >
-                                {plugin.type}
-                              </Badge>
-                              <span className="block truncate text-muted-foreground">
-                                {plugin.description}
-                              </span>
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="grid h-full place-items-center px-3 text-center text-xs text-muted-foreground">
-                    {isPluginsLoading ? "Loading plugins" : "No plugins found."}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex min-h-0 min-w-0 flex-col rounded-sm border">
-              <div className="flex h-8 items-center border-b px-2">
-                <div className="text-xs font-medium uppercase text-muted-foreground">
-                  Options
-                </div>
-              </div>
-              {activeRunPlugin ? (
-                <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2 text-xs">
-                  <div className="min-w-0">
-                    <div className="truncate font-medium">
-                      {activeRunPlugin.name}
-                    </div>
-                    <div className="mt-1 flex items-center gap-1">
-                      <Badge
-                        variant="secondary"
-                        className="h-4 rounded-sm px-1 text-[10px]"
-                      >
-                        {getPluginTargetLabel(activeRunPlugin.target)}
-                      </Badge>
-                      <span className="truncate text-[11px] text-muted-foreground">
-                        {activeRunPlugin.id}
-                      </span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {activeRunPlugin.description}
-                  </p>
-                  <label className="flex items-center gap-2 rounded-sm border px-2 py-1.5">
-                    <Checkbox
-                      checked={selectedRunPluginIds.includes(activeRunPlugin.id)}
-                      onCheckedChange={(checked) => {
-                        toggleRunPlugin(activeRunPlugin, checked === true);
-                      }}
-                    />
-                    <span>Run plugin</span>
-                  </label>
-                  <Separator />
-                  <div className="grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1">
-                    <div className="text-muted-foreground">Datasource</div>
-                    <div className="truncate">{pluginRunDataSource?.name}</div>
-                    <div className="text-muted-foreground">Sources</div>
-                    <div>{pluginRunDataSource?.paths.length ?? 0}</div>
-                    <div className="text-muted-foreground">Mode</div>
-                    <div>{activeRunPlugin.mode}</div>
-                    <div className="text-muted-foreground">Type</div>
-                    <div className="truncate">{activeRunPlugin.type}</div>
-                    <div className="text-muted-foreground">Target</div>
-                    <div>{getPluginTargetLabel(activeRunPlugin.target)}</div>
-                  </div>
-                  {(activeRunPlugin.options ?? []).length > 0 ? (
-                    <div className="mt-auto grid gap-2 rounded-sm border p-2">
-                      {activeRunPlugin.options?.map((option) => (
-                        <label key={option.id} className="grid gap-1">
-                          {option.type === "checkbox" ? (
-                            <span className="flex items-center gap-2">
-                              <Checkbox
-                                aria-label={option.label}
-                                checked={(pluginOptionValues[activeRunPlugin.id]?.[option.id] ?? option.defaultValue) === "true"}
-                                onCheckedChange={(checked) => {
-                                  setPluginOptionValues((current) => ({
-                                    ...current,
-                                    [activeRunPlugin.id]: {
-                                      ...current[activeRunPlugin.id],
-                                      [option.id]: String(checked === true),
-                                    },
-                                  }));
-                                }}
-                              />
-                              <span className="font-medium">{option.label}</span>
-                            </span>
-                          ) : <>
-                          <span className="font-medium">{option.label}</span>
-                          <select
-                            className="h-7 rounded-sm border bg-background px-2 text-xs"
-                            value={
-                              pluginOptionValues[activeRunPlugin.id]?.[
-                                option.id
-                              ] ?? option.defaultValue
-                            }
-                            onChange={(event) => {
-                              const value = event.target.value;
-                              setPluginOptionValues((current) => ({
-                                ...current,
-                                [activeRunPlugin.id]: {
-                                  ...current[activeRunPlugin.id],
-                                  [option.id]: value,
-                                },
-                              }));
-                            }}
-                          >
-                            {option.choices.map((choice) => (
-                              <option key={choice.value} value={choice.value}>
-                                {choice.label}
-                              </option>
-                            ))}
-                          </select>
-                          </>}
-                          {option.description && (
-                            <span className="text-[10px] text-muted-foreground">
-                              {option.description}
-                            </span>
-                          )}
-                        </label>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="mt-auto rounded-sm border border-dashed px-2 py-2 text-[11px] text-muted-foreground">
-                      This plugin does not expose configurable options yet.
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="grid flex-1 place-items-center px-3 text-center text-xs text-muted-foreground">
-                  Select a plugin to view options.
-                </div>
-              )}
-            </div>
-          </div>
+          <DatasourcePluginPicker
+            className="h-[min(40rem,calc(100vh-10rem))] min-h-[30rem] p-2"
+            plugins={availablePlugins}
+            selectedPluginIds={selectedRunPluginIds}
+            setSelectedPluginIds={setSelectedRunPluginIds}
+            pluginOptionValues={pluginOptionValues}
+            setPluginOptionValues={setPluginOptionValues}
+            datasourceName={pluginRunDataSource?.name ?? ""}
+            sourceCount={pluginRunDataSource?.paths.length ?? 0}
+            isPluginsLoading={isPluginsLoading}
+            error={pluginLoadError}
+            disabled={isRunningPlugins}
+          />
 
           <DialogFooter className="border-t p-2">
             <Button
@@ -1758,7 +1323,7 @@ export function FilesPage() {
               type="button"
               size="xs"
               className="h-7 rounded-sm px-2 text-xs"
-              disabled={isRunningPlugins || selectedRunPluginIds.length === 0}
+              disabled={isRunningPlugins || isPluginsLoading || selectedRunPluginIds.length === 0}
               onClick={() => {
                 void runSelectedPlugins();
               }}

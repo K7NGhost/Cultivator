@@ -22,6 +22,9 @@ export {
 export type {
   PythonPlugin,
 } from "./model/types";
+export { DatasourcePluginPicker } from "./components/DatasourcePluginPicker";
+export { useDatasourcePluginSelection } from "./hooks/useDatasourcePluginSelection";
+export { queueDatasourcePlugins } from "./services/queueDatasourcePlugins";
 export {
   createPluginRunId,
   showPluginRunFailedToast,
