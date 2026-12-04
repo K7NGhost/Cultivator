@@ -1296,6 +1296,7 @@ export function FilesPage() {
           </DialogHeader>
 
           <DatasourcePluginPicker
+            key={pluginRunDataSource?.id ?? "closed"}
             className="h-[min(40rem,calc(100vh-10rem))] min-h-[30rem] p-2"
             plugins={availablePlugins}
             selectedPluginIds={selectedRunPluginIds}

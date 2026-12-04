@@ -455,8 +455,9 @@ export function DataSourceWizardDialog({
                 </div>
               </StepperContent>
 
-              <StepperContent value={4}>
+              <StepperContent value={4} forceMount>
                 <DatasourcePluginPicker
+                  key={isOpen ? "open" : "closed"}
                   className="h-[32rem]"
                   plugins={availablePlugins}
                   selectedPluginIds={selectedPluginIds}
