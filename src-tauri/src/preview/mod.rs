@@ -3,6 +3,7 @@ use std::path::Path;
 
 pub mod audio;
 pub mod hex;
+pub mod html;
 pub mod image;
 pub mod strings;
 pub mod text;
@@ -50,6 +51,10 @@ pub async fn file_format_preview(path: String) -> Result<Option<FileFormatPrevie
 
     if let Some(audio_preview) = audio::preview(&path, &bytes) {
         return Ok(Some(audio_preview));
+    }
+
+    if let Some(html_preview) = html::preview(&path, &bytes) {
+        return Ok(Some(html_preview));
     }
 
     Ok(None)

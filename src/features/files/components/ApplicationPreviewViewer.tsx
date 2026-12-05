@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table";
 import type { EvidenceDirectoryEntry } from "@/features/evidence";
 import { cn } from "@/lib/utils";
+import { HtmlFileViewer } from "./HtmlFileViewer";
 
 export type FileFormatPreview = {
   kind: string;
@@ -67,6 +68,10 @@ export function ApplicationPreviewViewer({
 
   if (filePreview.kind === "wav") {
     return <AudioFileViewer key={filePreview.mediaPath} filePreview={filePreview} />;
+  }
+
+  if (filePreview.kind === "html" && filePreview.mediaPath) {
+    return <HtmlFileViewer key={filePreview.mediaPath} path={filePreview.mediaPath} />;
   }
 
   if (isVideoPreview(filePreview)) {

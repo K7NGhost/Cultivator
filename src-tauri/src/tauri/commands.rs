@@ -58,6 +58,17 @@ pub async fn read_hex_preview_page(
 }
 
 #[tauri::command]
+pub async fn read_html_preview(path: String) -> Result<tauri::ipc::Response, String> {
+    let path = local_evidence(path).await?;
+    let bytes = tokio::task::spawn_blocking(move || {
+        crate::preview::html::read(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 pub async fn read_file_format_preview(
     path: String,
 ) -> Result<Option<crate::preview::FileFormatPreview>, String> {

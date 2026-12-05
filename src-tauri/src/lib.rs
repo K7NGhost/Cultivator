@@ -2710,6 +2710,7 @@ pub fn run() {
             tauri_commands::open_hex_preview,
             tauri_commands::read_hex_preview_page,
             tauri_commands::read_file_format_preview,
+            tauri_commands::read_html_preview,
             list_sqlite_tables,
             read_sqlite_table_rows
         ])
