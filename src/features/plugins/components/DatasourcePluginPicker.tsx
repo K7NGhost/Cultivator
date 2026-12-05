@@ -11,6 +11,7 @@ import type { PythonPlugin } from "../model/types";
 import { getPluginOptionValues, type PluginOptionValues } from "../utils/pluginSelection";
 import { getCategoryPlugins, getRecommendedPluginIds, pluginRecommendations, type PluginRecommendationCategory } from "../utils/pluginRecommendations";
 import { PluginCategoryIcon } from "./PluginCategoryIcon";
+import type { DatasourcePluginHistory } from "../services/datasourcePluginHistory";
 
 function getPluginTargetLabel(target: PythonPlugin["target"]) {
   switch (target) {
@@ -54,11 +55,14 @@ type DatasourcePluginPickerProps = {
   error: string | null;
   disabled?: boolean;
   className?: string;
+  runHistory?: DatasourcePluginHistory;
+  isHistoryLoading?: boolean;
+  historyError?: string | null;
 };
 
 export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelectedPluginIds,
   pluginOptionValues, setPluginOptionValues, datasourceName, sourceCount, isPluginsLoading,
-  error, disabled = false, className }: DatasourcePluginPickerProps) {
+  error, disabled = false, className, runHistory = {}, isHistoryLoading = false, historyError }: DatasourcePluginPickerProps) {
   const [pluginFilter, setPluginFilter] = useState("");
   const [pluginTargetFilter, setPluginTargetFilter] = useState<DataSourcePluginTarget | "all">("all");
   const [activePluginId, setActivePluginId] = useState("");
@@ -83,6 +87,7 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
       });
   }, [categoryPlugins, plugins, pluginFilter, pluginTargetFilter, recommendation]);
   const activePlugin = visiblePlugins.find((plugin) => plugin.id === activePluginId) ?? visiblePlugins[0] ?? null;
+  const activeHistory = activePlugin ? runHistory[activePlugin.id] : undefined;
   function openView(next: NonNullable<typeof view>) {
     setView(next);
     setPluginFilter("");
@@ -104,6 +109,8 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
       aria-busy={isPluginsLoading}
       className={cn("flex h-full min-h-0 min-w-0 flex-col gap-3", className)}
     >
+      {isHistoryLoading && <p role="status" className="text-[11px] text-muted-foreground">Checking previous plugin runs...</p>}
+      {historyError && <p role="status" className="text-[11px] text-muted-foreground">{historyError}</p>}
       {view === null ? (
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
           <div className="flex items-start justify-between gap-3">
@@ -119,6 +126,7 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
             {pluginRecommendations.map((profile) => {
               const available = getCategoryPlugins(plugins, profile.id);
               const selectedCount = available.filter((plugin) => selectedPluginIds.includes(plugin.id)).length;
+              const previouslyRunCount = available.filter(plugin => runHistory[plugin.id]?.completedRuns > 0).length;
               return (
                 <button
                   key={profile.id}
@@ -135,6 +143,7 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
                     {selectedCount > 0 ? `${selectedCount} selected` : `${available.length} available`}
                     <ChevronRight className="size-3" aria-hidden="true" />
                   </span>
+                  {previouslyRunCount > 0 && <Badge variant="outline" className="text-[10px]">{previouslyRunCount} previously run</Badge>}
                 </button>
               );
             })}
@@ -228,6 +237,7 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
                       plugin.id,
                     );
                     const isActive = activePlugin?.id === plugin.id;
+                    const history = runHistory[plugin.id];
 
                     return (
                       <div
@@ -251,9 +261,13 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
                           className="min-w-0 space-y-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={() => setActivePluginId(plugin.id)}
                         >
-                          <span className="flex min-w-0 items-center gap-2">
+                          <span className="flex min-w-0 flex-wrap items-center gap-2">
                             <span className="truncate text-xs font-medium leading-none">{plugin.name}</span>
                             {recommendedIds.includes(plugin.id) && <Badge variant="outline" className="h-4 shrink-0 rounded-sm border-primary/30 bg-primary/10 px-1 text-[10px] text-primary">Recommended</Badge>}
+                            {history?.previousAttempts > 0 && <Badge variant="outline" className="h-4 shrink-0 rounded-sm px-1 text-[10px]"
+                              title={`${history.completedRuns} completed run(s) in ${history.previousAttempts} previous attempt(s) for this datasource. Select the checkbox to run again.`}>
+                              {history.completedRuns > 0 ? "Previously run" : "Previously attempted"}
+                            </Badge>}
                           </span>
                           <span className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-1 text-[11px] leading-tight">
                             <Badge
@@ -306,6 +320,11 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
                 <p className="text-[11px] text-muted-foreground">
                   {activePlugin.description}
                 </p>
+                {activeHistory && activeHistory.previousAttempts > 0 && <p className="rounded-sm border bg-muted/30 p-2 text-[11px] text-muted-foreground">
+                  {activeHistory.completedRuns > 0
+                    ? `Previously completed ${activeHistory.completedRuns} ${activeHistory.completedRuns === 1 ? "run" : "runs"} for this datasource.`
+                    : "Previously attempted for this datasource, with no completed run."} Select the checkbox to run it again.
+                </p>}
                 <label className="flex items-center gap-2 rounded-sm border px-2 py-1.5">
                   <Checkbox
                     checked={selectedPluginIds.includes(activePlugin.id)}
@@ -313,7 +332,7 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
                       togglePlugin(activePlugin, checked === true);
                     }}
                   />
-                  <span>Run plugin</span>
+                  <span>{activeHistory?.previousAttempts ? "Rerun plugin" : "Run plugin"}</span>
                 </label>
                 <Separator />
                 <div className="grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1">

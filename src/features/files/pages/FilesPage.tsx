@@ -54,6 +54,7 @@ import {
   type FileTagSummary,
 } from "../services/fileTagRepository";
 import { DatasourcePluginPicker, useDatasourcePluginSelection, queueDatasourcePlugins } from "@/features/plugins";
+import { useDatasourcePluginHistory } from "@/features/plugins/hooks/useDatasourcePluginHistory";
 import { notifyFilesWorkspaceReady } from "../events/workspaceReadiness";
 import { isBrowsableDirectory, isBrowsableZip, isZipDirectory, loadArchiveDirectory } from "../services/archiveBrowser";
 import { resolveFileLocation } from "../services/fileLocation";
@@ -150,6 +151,7 @@ export function FilesPage() {
   const { availablePlugins, selectedPluginIds: selectedRunPluginIds,
     setSelectedPluginIds: setSelectedRunPluginIds, pluginOptionValues, setPluginOptionValues,
     isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(Boolean(pluginRunDataSource), pluginRunDataSource?.id);
+  const pluginHistory = useDatasourcePluginHistory(pluginRunDataSource ? activeCase?.databasePath ?? null : null, pluginRunDataSource?.id);
   const [isDataSourcesLoading, setIsDataSourcesLoading] = useState(false);
   const [isEntriesLoading, setIsEntriesLoading] = useState(false);
   const [isFileViewPageLoading, setIsFileViewPageLoading] = useState(false);
@@ -1296,6 +1298,9 @@ export function FilesPage() {
           </DialogHeader>
 
           <DatasourcePluginPicker
+            runHistory={pluginHistory.history}
+            isHistoryLoading={pluginHistory.loading}
+            historyError={pluginHistory.error}
             key={pluginRunDataSource?.id ?? "closed"}
             className="h-[min(40rem,calc(100vh-10rem))] min-h-[30rem] p-2"
             plugins={availablePlugins}
