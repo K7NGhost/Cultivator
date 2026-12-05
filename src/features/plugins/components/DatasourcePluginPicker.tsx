@@ -8,7 +8,7 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import type { DataSourcePluginTarget } from "@/features/datasources/model/types";
 import type { PythonPlugin } from "../model/types";
-import type { PluginOptionValues } from "../utils/pluginSelection";
+import { getPluginOptionValues, type PluginOptionValues } from "../utils/pluginSelection";
 import { getCategoryPlugins, getRecommendedPluginIds, pluginRecommendations, type PluginRecommendationCategory } from "../utils/pluginRecommendations";
 import { PluginCategoryIcon } from "./PluginCategoryIcon";
 
@@ -92,6 +92,11 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
   function togglePlugin(plugin: PythonPlugin, selected: boolean) {
     setSelectedPluginIds((ids) => selected ? Array.from(new Set([...ids, plugin.id])) : ids.filter((id) => id !== plugin.id));
   }
+  function backToRecommendations() {
+    setSelectedPluginIds([]);
+    setPluginOptionValues(getPluginOptionValues(plugins));
+    setView(null);
+  }
   return (
     <fieldset
       disabled={disabled || isPluginsLoading}
@@ -144,7 +149,7 @@ export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelected
         </div>
       ) : <>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="ghost" size="xs" onClick={() => setView(null)}><ChevronLeft className="size-3.5" aria-hidden="true" />Back to recommendations</Button>
+          <Button type="button" variant="ghost" size="xs" onClick={backToRecommendations}><ChevronLeft className="size-3.5" aria-hidden="true" />Back to recommendations</Button>
           <span className="text-xs font-medium">{recommendation ? `${recommendation.label} plugins` : view === "selected" ? "Selected plugins" : "All plugins"}</span>
           <div className="ml-auto flex flex-wrap gap-2">
             {recommendedIds.length > 0 && <Button type="button" variant="outline" size="xs" onClick={() => setSelectedPluginIds((ids) => Array.from(new Set([...ids, ...recommendedIds])))}>Select recommended</Button>}

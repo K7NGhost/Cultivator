@@ -104,7 +104,7 @@ export function DataSourceWizardDialog({
     return () => { void subscription.then((unlisten) => unlisten()); };
   }, [importId]);
   const { availablePlugins, selectedPluginIds, setSelectedPluginIds, pluginOptionValues,
-    setPluginOptionValues, isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(isOpen);
+    setPluginOptionValues, isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(isOpen && step === 4);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const selectedPlugins = useMemo(() => {
@@ -457,7 +457,7 @@ export function DataSourceWizardDialog({
 
               <StepperContent value={4} forceMount>
                 <DatasourcePluginPicker
-                  key={isOpen ? "open" : "closed"}
+                  key={isOpen && step === 4 ? "open" : "closed"}
                   className="h-[32rem]"
                   plugins={availablePlugins}
                   selectedPluginIds={selectedPluginIds}

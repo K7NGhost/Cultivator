@@ -2,9 +2,8 @@ import { useEffect, useState } from "react";
 import type { PythonPlugin } from "../model/types";
 import { listPythonPlugins } from "../services/pluginRepository";
 import { getPluginOptionValues, type PluginOptionValues } from "../utils/pluginSelection";
-const noPlugins: readonly string[] = [];
 
-export function useDatasourcePluginSelection(enabled: boolean, initialPluginIds: readonly string[] = noPlugins) {
+export function useDatasourcePluginSelection(enabled: boolean, datasourceId?: string) {
   const [availablePlugins, setAvailablePlugins] = useState<PythonPlugin[]>([]);
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([]);
   const [pluginOptionValues, setPluginOptionValues] = useState<PluginOptionValues>({});
@@ -12,13 +11,13 @@ export function useDatasourcePluginSelection(enabled: boolean, initialPluginIds:
   const [pluginLoadError, setPluginLoadError] = useState<string | null>(null);
 
   useEffect(() => {
+    setAvailablePlugins([]);
+    setSelectedPluginIds([]);
+    setPluginOptionValues({});
+    setIsPluginsLoading(enabled);
+    setPluginLoadError(null);
     if (!enabled) return;
     let current = true;
-    setAvailablePlugins([]);
-    setSelectedPluginIds([...initialPluginIds]);
-    setPluginOptionValues({});
-    setIsPluginsLoading(true);
-    setPluginLoadError(null);
     void listPythonPlugins().then((plugins) => {
       if (!current) return;
       setAvailablePlugins(plugins);
@@ -33,7 +32,7 @@ export function useDatasourcePluginSelection(enabled: boolean, initialPluginIds:
       if (current) setIsPluginsLoading(false);
     });
     return () => { current = false; };
-  }, [enabled, initialPluginIds]);
+  }, [enabled, datasourceId]);
 
   return { availablePlugins, selectedPluginIds, setSelectedPluginIds, pluginOptionValues,
     setPluginOptionValues, isPluginsLoading, pluginLoadError };

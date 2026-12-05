@@ -149,7 +149,7 @@ export function FilesPage() {
     useState<DataSourceRecord | null>(null);
   const { availablePlugins, selectedPluginIds: selectedRunPluginIds,
     setSelectedPluginIds: setSelectedRunPluginIds, pluginOptionValues, setPluginOptionValues,
-    isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(Boolean(pluginRunDataSource), pluginRunDataSource?.pluginIds);
+    isPluginsLoading, pluginLoadError } = useDatasourcePluginSelection(Boolean(pluginRunDataSource), pluginRunDataSource?.id);
   const [isDataSourcesLoading, setIsDataSourcesLoading] = useState(false);
   const [isEntriesLoading, setIsEntriesLoading] = useState(false);
   const [isFileViewPageLoading, setIsFileViewPageLoading] = useState(false);
