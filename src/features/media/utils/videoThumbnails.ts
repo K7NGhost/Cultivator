@@ -1,15 +1,21 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getPerformanceSettings, subscribePerformanceSettings, thumbnailCacheBytes } from "../../settings/performanceSettings";
+import { withMediaDeadline } from "../services/mediaRequest";
 
 const FRAME_FRACTIONS = [0.1, 0.35, 0.6, 0.85];
 const FRAME_WIDTH = 240;
 const FRAME_HEIGHT = 135;
 const thumbnails = new Map<string, string>();
 let generation = 0;
-export function clearVideoThumbnails() { generation++; thumbnails.clear(); }
+export function clearVideoThumbnails() {
+  generation++;
+  thumbnails.clear();
+  lanes = [Promise.resolve(), Promise.resolve()];
+  nextLane = 0;
+}
 subscribePerformanceSettings(clearVideoThumbnails);
 // Two decoder lanes keep a large gallery from opening a decoder for every tile.
-const lanes: Promise<void>[] = [Promise.resolve(), Promise.resolve()];
+let lanes: Promise<void>[] = [Promise.resolve(), Promise.resolve()];
 let nextLane = 0;
 
 export function getVideoThumbnail(
@@ -30,7 +36,8 @@ export function getVideoThumbnail(
     signal.throwIfAborted();
     const existing = thumbnails.get(key);
     if (existing) return existing;
-    const local = await invoke<string>("ensure_evidence_file", { path });
+    const local = await withMediaDeadline(invoke<string>("ensure_evidence_file", { path }),
+      30_000, "Video preview loading timed out. Refresh the gallery to retry.", signal);
     signal.throwIfAborted();
     const thumbnail = await captureVideoFrames(local || path, signal);
     signal.throwIfAborted();

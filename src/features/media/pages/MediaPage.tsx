@@ -53,7 +53,6 @@ import {
   listClassifiedFileViewMediaPage,
   listMediaGalleryPage,
   loadMediaDetails,
-  prepareCaseThumbnails,
   setMediaClassification,
 } from "../services/mediaRepository";
 import type { MediaGalleryResult, MediaItem } from "../model/types";
@@ -69,6 +68,7 @@ import { galleryScrollAnchor } from "../services/galleryScrollAnchor";
 import { usePerformanceSettings, recordCacheBytes, thumbnailCacheBytes, thumbnailConcurrency } from "../../settings/performanceSettings";
 import { useGalleryActive } from "../services/useGalleryActive";
 import { clearVideoThumbnails } from "../utils/videoThumbnails";
+import { withMediaDeadline } from "../services/mediaRequest";
 import { GalleryPrefetch, galleryPrefetchRange } from "../services/galleryPrefetch";
 import { clearPreparedThumbnails, prepareThumbnail, useThumbnailEpoch } from "../services/preparedThumbnails";
 
@@ -105,6 +105,7 @@ type MediaGalleryProps = {
   tiles: MediaItem[];
   title: string;
   totalCount?: number;
+  recoveryKey: number;
 };
 
 type ElementSize = {
@@ -204,11 +205,12 @@ export function MediaPage() {
     setClassificationFilter((current) => current.some((category) => category > 4) ? current.filter((category) => category <= 4) : current);
   }, [activeCase?.databasePath]);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [recoveryKey, setRecoveryKey] = useState(0);
   useEffect(() => {
     // A refresh or source change starts a new indexed-evidence snapshot. Native
     // requests will revalidate the source fingerprint before repopulating RAM.
     clearPreparedThumbnails();
-  }, [activeCase?.databasePath, selectedDataSourceId, mediaSource, refreshKey, directoryFilter, hashsetFilter?.runId]);
+  }, [activeCase?.databasePath, selectedDataSourceId, mediaSource, refreshKey, recoveryKey, directoryFilter, hashsetFilter?.runId]);
   const [fileViewPages, setFileViewPages] = useState<{
     image: FileViewMediaPage | null;
     video: FileViewMediaPage | null;
@@ -314,7 +316,8 @@ export function MediaPage() {
       : mediaSource === "plugin"
       ? listMediaGalleryPage(activeCase.databasePath, selectedDataSourceId, type, 0, type === "image" ? classificationFilter : [], directoryFilter, visualOptions)
       : listClassifiedFileViewMediaPage(activeCase.databasePath, selectedDataSource?.paths ?? [], type, 0, type === "image" ? classificationFilter : [], directoryFilter);
-    const galleryRequest = Promise.all([getPage("image"), getPage("video")])
+    const galleryRequest = withMediaDeadline(Promise.all([getPage("image"), getPage("video")]),
+      30_000, "Media loading timed out. Refresh the gallery to retry.")
       .then(([image, video]) => ({
         gallery: { photos: image.items, videos: video.items }, pages: { image, video },
       }));
@@ -353,10 +356,8 @@ export function MediaPage() {
         }
 
         setError(getErrorMessage(caughtError));
-        setGallery({ photos: [], videos: [] });
-        setSelectedItem(null);
-        setViewer(null);
-        setFileViewPages({ image: null, video: null });
+        // Keep the mounted grid and its position when refreshing an existing
+        // collection fails. A source/filter change already cleared old records.
       })
       .finally(() => {
         if (isCurrent) {
@@ -367,7 +368,7 @@ export function MediaPage() {
     return () => {
       isCurrent = false;
     };
-  }, [activeCase, dataSources, mediaSource, refreshKey, selectedDataSourceId, classificationContext, classificationFilter, classificationRevision, directoryFilter, hashsetFilter, sidebarContext, emptySidebarCounts, visualOptions]);
+  }, [activeCase, dataSources, mediaSource, refreshKey, recoveryKey, selectedDataSourceId, classificationContext, classificationFilter, classificationRevision, directoryFilter, hashsetFilter, sidebarContext, emptySidebarCounts, visualOptions]);
 
   useEffect(() => {
     if (!activeCase || !selectedDataSourceId || mediaSource !== "plugin" ||
@@ -527,11 +528,11 @@ export function MediaPage() {
           variant="ghost"
           size="xs"
           className="ml-auto h-7 rounded-sm px-2 text-xs"
-          disabled={!activeCase || isLoading}
+          disabled={!activeCase}
+          title="Reload gallery and previews at the current position"
           onClick={() => {
-            if (activeCase) void prepareCaseThumbnails(activeCase.databasePath, { rescan: true })
-              .then(() => setRefreshKey(key => key + 1))
-              .catch((error: unknown) => setError(getErrorMessage(error)));
+            clearVideoThumbnails();
+            setRecoveryKey(key => key + 1);
           }}
         >
           <RefreshCw className={cn("size-3.5", isLoading && "animate-spin")} />
@@ -578,6 +579,7 @@ export function MediaPage() {
 
         <TabsContent value="photos" className="m-0 min-h-0 flex-1">
           <MediaGallery
+            recoveryKey={recoveryKey}
             directorySearch={mediaFilters("image")}
             tileSize={tileSize}
             onTileSizeChange={handleTileSizeChange}
@@ -618,6 +620,7 @@ export function MediaPage() {
         </TabsContent>
         <TabsContent value="videos" className="m-0 min-h-0 flex-1">
           <MediaGallery
+            recoveryKey={recoveryKey}
             directorySearch={mediaFilters("video")}
             tileSize={tileSize}
             onTileSizeChange={handleTileSizeChange}
@@ -668,6 +671,7 @@ function MediaGallery({
   tiles,
   title,
   totalCount,
+  recoveryKey,
 }: MediaGalleryProps) {
   return (
     <div className={cn("grid h-full min-h-0", classification || directorySearch ? "grid-cols-[12rem_minmax(0,1fr)_16rem]" : "grid-cols-[minmax(0,1fr)_16rem]")}>
@@ -698,6 +702,7 @@ function MediaGallery({
         <div className="min-h-0 flex-1 overflow-hidden p-2">
           {tiles.length > 0 ? (
             <VirtualizedMediaGrid
+              recoveryKey={recoveryKey}
               showFaceBoxes={classification?.showFaceBoxes ?? true}
               customCategories={classification?.custom.categories}
               tileSize={tileSize}
@@ -741,6 +746,7 @@ function VirtualizedMediaGrid({
   tiles,
   totalCount,
   fetchPage,
+  recoveryKey,
 }: {
   showFaceBoxes: boolean;
   customCategories?: ClassificationDefinition[];
@@ -756,6 +762,7 @@ function VirtualizedMediaGrid({
   tiles: MediaItem[];
   totalCount: number;
   fetchPage: MediaGalleryProps["fetchPage"];
+  recoveryKey: number;
 }) {
   const [containerRef, size] = useElementSize<HTMLDivElement>();
   const gridRef = useRef<FixedSizeGrid<VirtualizedMediaGridData>>(null);
@@ -771,7 +778,7 @@ function VirtualizedMediaGrid({
     { items: tiles, offset: 0, limit: 500, totalCount, hasNextPage: totalCount > tiles.length },
     (offset) => fetchPage(mediaType, offset),
     () => setRevision((value) => value + 1),
-  ), [tiles, totalCount, fetchPage, mediaType]);
+  ), [tiles, totalCount, fetchPage, mediaType, recoveryKey]);
   useEffect(() => {
     cache.activate();
     return () => cache.dispose();
@@ -809,7 +816,7 @@ function VirtualizedMediaGrid({
     if (focusTarget && galleryActive) {
       gridRef.current?.scrollToItem({ rowIndex: Math.floor(focusTarget.index / columnCount), columnIndex: focusTarget.index % columnCount, align: "smart" });
     }
-  }, [focusTarget, columnCount, galleryActive, cache]);
+  }, [focusTarget, columnCount, galleryActive]);
   useLayoutEffect(() => {
     const target = pendingFocus.current;
     if (!target || !galleryActive) return;
@@ -842,7 +849,9 @@ function VirtualizedMediaGrid({
       )}
       {galleryActive && size.width > 0 && size.height > 0 ? (
         <FixedSizeGrid<VirtualizedMediaGridData>
+          key={recoveryKey}
           ref={gridRef}
+          initialScrollTop={scrollTopRef.current}
           className="media-gallery-scroll"
           columnCount={columnCount}
           columnWidth={columnWidth}

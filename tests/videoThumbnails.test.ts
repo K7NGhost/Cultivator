@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 
-mock.module("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke: async () => undefined }));
-const { getVideoThumbnail } = await import("../src/features/media/utils/videoThumbnails");
+let ensureEvidence: () => Promise<undefined> = async () => undefined;
+mock.module("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke: () => ensureEvidence() }));
+const { getVideoThumbnail, clearVideoThumbnails } = await import("../src/features/media/utils/videoThumbnails");
 
 const originalDocument = globalThis.document;
 afterEach(() => {
   globalThis.document = originalDocument;
+  ensureEvidence = async () => undefined;
+  clearVideoThumbnails();
 });
 
 function installDecoder({ fail = false, stall = false } = {}) {
@@ -51,6 +54,23 @@ function installDecoder({ fail = false, stall = false } = {}) {
 }
 
 describe("video thumbnails", () => {
+  test("refresh starts fresh decoder lanes when obsolete file requests are stuck", async () => {
+    const { videos, frames } = installDecoder();
+    ensureEvidence = () => new Promise(() => {});
+    const controllers = [new AbortController(), new AbortController()];
+    const old = Promise.allSettled(controllers.map((controller, index) =>
+      getVideoThumbnail(`stuck-${index}`, "stuck.mp4", controller.signal)));
+    await Bun.sleep(1);
+    expect(videos).toHaveLength(0);
+    clearVideoThumbnails();
+    ensureEvidence = async () => undefined;
+    await getVideoThumbnail("after-refresh", "healthy.mp4", new AbortController().signal);
+    expect(frames).toHaveLength(4);
+    controllers.forEach(controller => controller.abort());
+    expect((await old).every(result => result.status === "rejected")).toBe(true);
+    expect(videos).toHaveLength(1);
+  });
+
   test("samples across the clip, releases the decoder, and reuses the result", async () => {
     const { videos, frames } = installDecoder();
     const signal = new AbortController().signal;

@@ -33,6 +33,7 @@ declare module "react-window" {
     columnCount: number;
     columnWidth: number;
     height: number;
+    initialScrollTop?: number;
     itemData?: T;
     onScroll?: (position: {
       scrollLeft: number;

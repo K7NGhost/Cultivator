@@ -1,4 +1,5 @@
 import { renderMediaThumbnail, updateMediaThumbnail, type ThumbnailPriority } from "./mediaRepository";
+import { withMediaDeadline } from "./mediaRequest";
 
 type Request = {
   id: string;
@@ -42,7 +43,12 @@ export function requestThumbnail(
       dispatch(() => current.priority, () => {
         if (!users.size) { resolve(null); return; }
         current.started = true;
-        void renderMediaThumbnail(casePath, sourcePath, mediaId, id, current.priority).then((result) => resolve(result.path), reject);
+        void withMediaDeadline(renderMediaThumbnail(casePath, sourcePath, mediaId, id, current.priority),
+          30_000, "Thumbnail rendering timed out. Refresh the gallery to retry.")
+          .then((result) => resolve(result.path), (error) => {
+            void updateMediaThumbnail(id, null).catch(() => {});
+            reject(error);
+          });
       });
     });
     current.promise = Promise.race([work, cancelled]).finally(() => {
