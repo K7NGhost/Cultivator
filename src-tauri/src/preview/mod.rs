@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::path::Path;
 
+pub mod audio;
 pub mod hex;
 pub mod image;
 pub mod strings;
@@ -45,6 +46,10 @@ pub async fn file_format_preview(path: String) -> Result<Option<FileFormatPrevie
 
     if let Some(video_preview) = video::preview(&path, &bytes) {
         return Ok(Some(video_preview));
+    }
+
+    if let Some(audio_preview) = audio::preview(&path, &bytes) {
+        return Ok(Some(audio_preview));
     }
 
     Ok(None)

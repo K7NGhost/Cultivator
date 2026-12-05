@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { ChevronLeft, ChevronRight, Database, Video } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Database, Video, Volume2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -63,6 +63,10 @@ export function ApplicationPreviewViewer({
 
   if (filePreview.kind === "sqlite" && selectedEntry?.kind === "file") {
     return <SqliteDatabaseViewer path={selectedEntry.path} metadata={filePreview} />;
+  }
+
+  if (filePreview.kind === "wav") {
+    return <AudioFileViewer key={filePreview.mediaPath} filePreview={filePreview} />;
   }
 
   if (isVideoPreview(filePreview)) {
@@ -163,14 +167,43 @@ function VideoFileViewer({ filePreview }: { filePreview: FileFormatPreview }) {
   );
 }
 
+function AudioFileViewer({ filePreview }: { filePreview: FileFormatPreview }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [failed, setFailed] = useState(false);
+  const source = filePreview.mediaPath ? convertFileSrc(filePreview.mediaPath) : "";
+  useEffect(() => {
+    const player = audio.current;
+    if (player && source && player.getAttribute("src") !== source) {
+      player.src = source;
+      player.load();
+    }
+    return () => { player?.pause(); player?.removeAttribute("src"); player?.load(); };
+  }, [source]);
+
+  return <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_13rem] text-[11px]">
+    <div className="flex min-h-0 flex-col items-center justify-center gap-3 overflow-auto bg-muted/20 p-4">
+      <Volume2 className="size-8 shrink-0 text-muted-foreground" aria-hidden="true" />
+      {source ? <>
+        <audio ref={audio} src={source} controls preload="metadata" aria-label="WAV audio playback" className="w-full max-w-lg"
+          onError={() => setFailed(true)} onLoadedMetadata={() => setFailed(false)} />
+        {failed && <div role="alert" className="space-y-2 text-center text-xs text-muted-foreground">
+          <p>This WAV file could not be played. Its audio encoding may be unsupported or the file may be unavailable.</p>
+          <Button size="xs" variant="outline" onClick={() => { setFailed(false); audio.current?.load(); }}>Retry</Button>
+        </div>}
+      </> : <p className="text-muted-foreground">No audio preview available.</p>}
+    </div>
+    <MetadataSidebar filePreview={filePreview} icon="audio" />
+  </div>;
+}
+
 function MetadataSidebar({
   filePreview,
   icon = "database",
 }: {
   filePreview: FileFormatPreview;
-  icon?: "database" | "video";
+  icon?: "database" | "video" | "audio";
 }) {
-  const Icon = icon === "video" ? Video : Database;
+  const Icon = icon === "video" ? Video : icon === "audio" ? Volume2 : Database;
 
   return (
     <aside className="min-h-0 overflow-auto border-l">
