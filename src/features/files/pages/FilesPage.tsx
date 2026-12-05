@@ -56,8 +56,10 @@ import {
 import { DatasourcePluginPicker, useDatasourcePluginSelection, queueDatasourcePlugins } from "@/features/plugins";
 import { useDatasourcePluginHistory } from "@/features/plugins/hooks/useDatasourcePluginHistory";
 import { notifyFilesWorkspaceReady } from "../events/workspaceReadiness";
-import { isBrowsableDirectory, isBrowsableZip, isZipDirectory, loadArchiveDirectory } from "../services/archiveBrowser";
+import { isBrowsableDirectory, isBrowsableZip, isZipDirectory, loadArchiveDirectory, type ArchiveDirectoryPage } from "../services/archiveBrowser";
 import { resolveFileLocation } from "../services/fileLocation";
+import { TreeChildrenLoader } from "../services/treeChildrenLoader";
+import type { TreeChildLoadStates } from "../services/treeLoading";
 
 type FileViewIndex = {
   entries: Record<string, EvidenceDirectoryEntry[]>;
@@ -106,7 +108,6 @@ export function FilesPage() {
   useEffect(() => { setEvidenceTreeRoot(listing?.tree ?? null); }, [listing]);
   const directoryRequest = useRef(0);
   const treeScope = useRef("");
-  treeScope.current = `${activeCase?.id ?? ""}:${listing?.rootPath ?? ""}`;
   useEffect(() => { directoryRequest.current++; }, [activeCase?.id, listing?.rootPath]);
   const [revealedNode, setRevealedNode] = useState<EvidenceTreeNode | null>(null);
   const [selectedDirectory, setSelectedDirectory] =
@@ -114,7 +115,6 @@ export function FilesPage() {
   const [selectedFileView, setSelectedFileView] =
     useState<FileViewSelection | null>(null);
   const selectedFileViewRef = useRef<FileViewSelection | null>(null);
-  const loadingTreeNodePathsRef = useRef(new Set<string>());
   const [fileViewEntriesById, setFileViewEntriesById] = useState<
     Record<string, EvidenceDirectoryEntry[]>
   >({});
@@ -159,6 +159,14 @@ export function FilesPage() {
   const [isRunningPlugins, setIsRunningPlugins] = useState(false);
   const [isDataSourceWizardOpen, setIsDataSourceWizardOpen] = useState(false);
   const [dataSourceRefreshKey, setDataSourceRefreshKey] = useState(0);
+  treeScope.current = JSON.stringify([activeCase?.id, listing?.rootPath, dataSourceRefreshKey]);
+  const treeChildrenLoader = useMemo(() => new TreeChildrenLoader<{ entries: EvidenceDirectoryEntry[]; archive: ArchiveDirectoryPage | null }>(),
+    [activeCase?.id, listing?.rootPath, dataSourceRefreshKey]);
+  const [childLoadStates, setChildLoadStates] = useState<TreeChildLoadStates>({});
+  useEffect(() => {
+    setChildLoadStates({});
+    return () => treeChildrenLoader.clear();
+  }, [treeChildrenLoader]);
   const [activePreviewTab, setActivePreviewTab] =
     useState<FilePreviewTab>("text");
   const [selectedFileViewPageInfo, setSelectedFileViewPageInfo] =
@@ -733,18 +741,25 @@ export function FilesPage() {
     if (
       (!isBrowsableDirectory(node) && !node.loadMore) ||
       (!node.loadMore && node.children !== undefined) ||
-      loadingTreeNodePathsRef.current.has(`${treeScope.current}:${node.path}:${node.loadMore?.offset ?? 0}`)
+      treeChildrenLoader.has(`${node.id}:${node.loadMore?.offset ?? 0}`)
     ) {
       return;
     }
 
-    const requestKey = `${treeScope.current}:${node.path}:${node.loadMore?.offset ?? 0}`;
-    loadingTreeNodePathsRef.current.add(requestKey);
+    const requestKey = `${node.id}:${node.loadMore?.offset ?? 0}`;
     const scope = treeScope.current;
+    const previousFailure = childLoadStates[node.id];
+    if (previousFailure?.status === "error") {
+      setEntriesError(current => current === previousFailure.message ? null : current);
+    }
+    setChildLoadStates(current => ({ ...current, [node.id]: { status: "loading" } }));
 
     try {
-      const archive = (node.loadMore || isZipDirectory(node)) ? await loadArchiveDirectory(node.path, node.loadMore?.offset ?? 0) : null;
-      const entries = archive?.entries ?? await invoke<EvidenceDirectoryEntry[]>("list_directory_entries", { path: node.path });
+      const { archive, entries } = await treeChildrenLoader.load(requestKey, async () => {
+        const archive = (node.loadMore || isZipDirectory(node)) ? await loadArchiveDirectory(node.path, node.loadMore?.offset ?? 0) : null;
+        const entries = archive?.entries ?? await invoke<EvidenceDirectoryEntry[]>("list_directory_entries", { path: node.path });
+        return { archive, entries };
+      });
       if (scope !== treeScope.current) return;
       const parent = node.loadMore ? { ...node, id: node.loadMore.parentId } : node;
       const children = entries.map((entry) =>
@@ -755,15 +770,12 @@ export function FilesPage() {
         replaceTreeNodeChildren(currentNodes, parent.id, children, !!node.loadMore),
       );
       setEvidenceTreeRoot(current => current ? replaceTreeNodeChildren([current], parent.id, children, !!node.loadMore)[0] : null);
+      setChildLoadStates(current => { const next = { ...current }; delete next[node.id]; return next; });
     } catch (caughtError) {
-      if (scope !== treeScope.current) return;
-      setEntriesError(
-        caughtError instanceof Error
-          ? caughtError.message
-          : String(caughtError),
-      );
-    } finally {
-      loadingTreeNodePathsRef.current.delete(requestKey);
+      if (scope !== treeScope.current || (caughtError instanceof DOMException && caughtError.name === "AbortError")) return;
+      const message = caughtError instanceof Error ? caughtError.message : String(caughtError);
+      setChildLoadStates(current => ({ ...current, [node.id]: { status: "error", message } }));
+      setEntriesError(message);
     }
   }
 
@@ -1201,6 +1213,7 @@ export function FilesPage() {
             onExpandNode={(node) => {
               void loadTreeNodeChildren(node);
             }}
+            childLoadStates={childLoadStates}
             onSelectFileView={(view) => {
               selectFileView(view);
             }}

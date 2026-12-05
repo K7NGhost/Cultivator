@@ -20,6 +20,8 @@ import {
   Folder,
   FolderOpen,
   FolderSearch,
+  LoaderCircle,
+  RotateCcw,
   Play,
   Settings2,
   Tags,
@@ -45,6 +47,7 @@ import { Separator } from "@/components/ui/separator";
 import type { EvidenceTreeNode } from "@/features/evidence";
 import type { FileTagSummary } from "../services/fileTagRepository";
 import { cn } from "@/lib/utils";
+import { needsTreeChildren, openUnloadedTreeNodes, type TreeChildLoadStates, type TreeChildLoadState } from "../services/treeLoading";
 
 type FileTreeViewerProps = {
   rootNode: EvidenceTreeNode | null;
@@ -58,6 +61,7 @@ type FileTreeViewerProps = {
   tagSummaries?: FileTagSummary[];
   onSelectNode: (node: EvidenceTreeNode) => void;
   onExpandNode?: (node: EvidenceTreeNode) => void;
+  childLoadStates?: TreeChildLoadStates;
   onSelectFileView?: (view: FileViewSelection) => void;
   onSelectFileViewDataSource?: (datasourceId: string) => void;
   onRemoveDataSource?: (node: EvidenceTreeNode) => void;
@@ -82,11 +86,14 @@ type AutopsyTreeNode = Omit<EvidenceTreeNode, "children" | "kind"> & {
   kind: AutopsyTreeNodeKind;
   sourceNode?: EvidenceTreeNode;
   fileView?: FileViewSelection;
+  loadingParent?: EvidenceTreeNode;
+  childLoadState?: TreeChildLoadState;
 };
 
 type TreeOpenState = Record<string, boolean>;
 
 const FILE_TREE_OPEN_STATE_STORAGE_KEY = "cultivator.fileTree.openState";
+const emptyChildLoadStates: TreeChildLoadStates = {};
 
 function loadFileTreeOpenState(): TreeOpenState {
   if (typeof localStorage === "undefined") {
@@ -156,7 +163,7 @@ function useElementSize<TElement extends HTMLElement>() {
 
 function buildRealTreeNodes(
   nodes: EvidenceTreeNode[],
-  options: { showFileLeaves: boolean; revealNodeId?: string },
+  options: { showFileLeaves: boolean; revealNodeId?: string; childLoadStates?: TreeChildLoadStates },
 ): AutopsyTreeNode[] {
   const visibleNodes: AutopsyTreeNode[] = [];
 
@@ -168,9 +175,7 @@ function buildRealTreeNodes(
     const children = buildRealTreeNodes(node.children ?? [], options);
     const lazyChildren =
       children.length === 0 &&
-      (node.kind === "directory" || isBrowsableZip(node)) &&
-      node.children === undefined &&
-      ((node.childCount ?? node.files) > 0 || isBrowsableZip(node))
+      needsTreeChildren(node)
         ? [
             {
               id: `${node.id}:loading`,
@@ -178,6 +183,8 @@ function buildRealTreeNodes(
               path: "",
               kind: "group" as const,
               files: 0,
+              loadingParent: node,
+              childLoadState: options.childLoadStates?.[node.id],
             },
           ]
         : undefined;
@@ -186,6 +193,8 @@ function buildRealTreeNodes(
       ...node,
       children: children.length > 0 ? children : lazyChildren,
       sourceNode: node,
+      ...(node.loadMore && options.childLoadStates?.[node.id]?.status === "error"
+        ? { loadingParent: node, childLoadState: options.childLoadStates[node.id] } : {}),
     });
   }
 
@@ -249,6 +258,7 @@ function buildAutopsyTree(
     showFileLeaves: boolean;
     revealNodeId?: string;
     tagSummaries: FileTagSummary[];
+    childLoadStates?: TreeChildLoadStates;
   },
 ): AutopsyTreeNode[] {
   const dataSourceChildren = buildRealTreeNodes(sourceNodes, options);
@@ -693,12 +703,14 @@ function EvidenceTreeNodeRow({
   onRemoveDataSource,
   onRunDataSourcePlugins,
   removingDataSourceNodeIds,
+  onExpandNode,
 }: NodeRendererProps<AutopsyTreeNode> & {
   showChildCounts: boolean;
   onSelectNode: (node: AutopsyTreeNode) => void;
   onRemoveDataSource?: (node: EvidenceTreeNode) => void;
   onRunDataSourcePlugins?: (node: EvidenceTreeNode) => void;
   removingDataSourceNodeIds?: ReadonlySet<string>;
+  onExpandNode?: (node: EvidenceTreeNode) => void;
 }) {
   const Icon = getNodeIcon(node.data);
   const visibleCount = getNodeVisibleCount(node.data);
@@ -706,6 +718,19 @@ function EvidenceTreeNodeRow({
     node.data.kind === "datasource" &&
     !!node.data.sourceNode &&
     !!removingDataSourceNodeIds?.has(node.data.sourceNode.id);
+
+  if (node.data.loadingParent) {
+    const parent = node.data.loadingParent;
+    const failed = node.data.childLoadState?.status === "error" ? node.data.childLoadState : null;
+    return <div style={style} className="px-1"><div style={{ paddingLeft: `${node.level * 16 + 26}px` }} className="flex h-7 items-center text-xs text-muted-foreground">
+      {failed ? <button type="button" className="flex min-w-0 items-center gap-1 rounded-sm px-1 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={`Retry loading ${parent.name}`} title={failed.message} onClick={() => onExpandNode?.(parent)}>
+        <RotateCcw className="size-3 shrink-0" aria-hidden="true" /><span className="truncate">Could not load. Retry</span>
+      </button> : <span role="status" className="flex items-center gap-1" aria-label={`Loading ${parent.name}`}>
+        <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />Loading...
+      </span>}
+    </div></div>;
+  }
 
   if (isRemoving) {
     return (
@@ -905,6 +930,7 @@ export function FileTreeViewer({
   tagSummaries = [],
   onSelectNode,
   onExpandNode,
+  childLoadStates = emptyChildLoadStates,
   onSelectFileView,
   onSelectFileViewDataSource,
   onRemoveDataSource,
@@ -936,9 +962,18 @@ export function FileTreeViewer({
         showFileLeaves,
         revealNodeId: revealedNode?.id,
         tagSummaries,
+        childLoadStates,
       }),
-    [fileViewCounts, showFileLeaves, sourceTreeData, tagSummaries, revealedNode?.id],
+    [fileViewCounts, showFileLeaves, sourceTreeData, tagSummaries, revealedNode?.id, childLoadStates],
   );
+
+  useEffect(() => {
+    const tree = treeRef.current;
+    if (!tree || !treePanel.size.height || !onExpandNode) return;
+    for (const node of openUnloadedTreeNodes(sourceTreeData, id => !!tree.get(id)?.isOpen, childLoadStates)) {
+      onExpandNode(node);
+    }
+  }, [treeData, treeOpenState, sourceTreeData, childLoadStates, treePanel.size.height, onExpandNode]);
 
   useEffect(() => {
     if (selectedFileView) {
@@ -982,18 +1017,17 @@ export function FileTreeViewer({
   }, [treeOpenState]);
 
   function handleTreeToggle(id: string) {
-    const isOpening = !(treeOpenState[id] ?? false);
+    const isOpening = treeRef.current?.isOpen(id) ?? !(treeOpenState[id] ?? false);
     const toggledNode = findTreeNodeById(treeData, id);
 
     if (isOpening && toggledNode?.sourceNode) {
       onExpandNode?.(toggledNode.sourceNode);
     }
 
-    // react-arborist only reports the toggled node id. Nodes default to closed,
-    // so an absent value becomes open the first time the user toggles it.
+    // Read the tree's actual state after toggling, including programmatic opens.
     setTreeOpenState((currentOpenState) => ({
       ...currentOpenState,
-      [id]: !(currentOpenState[id] ?? false),
+      [id]: isOpening,
     }));
   }
 
@@ -1234,6 +1268,7 @@ export function FileTreeViewer({
                 onRemoveDataSource={onRemoveDataSource}
                 onRunDataSourcePlugins={onRunDataSourcePlugins}
                 removingDataSourceNodeIds={removingDataSourceNodeIds}
+                onExpandNode={onExpandNode}
               />
             )}
           </Tree>
