@@ -1,4 +1,5 @@
 import type { CachedThumbnailHit, CachedThumbnailRequest } from "./mediaRepository";
+import { withMediaDeadline } from "./mediaRequest";
 
 type Lookup = (casePath: string, requests: CachedThumbnailRequest[]) => Promise<CachedThumbnailHit[]>;
 type Waiting = { casePath: string; id: string; sourcePath: string; signal: AbortSignal; priority(): number; resolve(value: string | null): void; reject(error: unknown): void; cancel(): void };
@@ -10,7 +11,7 @@ export class CachedThumbnailBatcher {
   private scheduled = false;
   private nextId = 0;
   private running = 0;
-  constructor(private lookup: Lookup, private batchSize = 128, private concurrency = 2) {}
+  constructor(private lookup: Lookup, private batchSize = 128, private concurrency = 2, private timeoutMs = 15_000) {}
 
   read(casePath: string, sourcePath: string, signal: AbortSignal, priority = () => 0): Promise<string | null> {
     if (signal.aborted) return Promise.resolve(null);
@@ -43,7 +44,8 @@ export class CachedThumbnailBatcher {
         const selected = new Set(batch);
         this.waiting = this.waiting.filter(r => !selected.has(r));
         this.running++;
-        void this.lookup(casePath, batch.map(({ id, sourcePath }) => ({ id, sourcePath }))).then(hits => {
+        void withMediaDeadline(Promise.resolve().then(() => this.lookup(casePath, batch.map(({ id, sourcePath }) => ({ id, sourcePath })))),
+          this.timeoutMs, "Thumbnail cache lookup timed out. Refresh the gallery to retry.").then(hits => {
           const paths = new Map(hits.map(hit => [hit.id, hit.path]));
           for (const request of batch) request.resolve(request.signal.aborted ? null : paths.get(request.id) ?? null);
         }, error => {

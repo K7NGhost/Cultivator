@@ -61,7 +61,10 @@ export function MediaImagePreview({ caseDatabasePath, className, fit = "cover", 
       const next = prepareThumbnail(caseDatabasePath, item, "visible", edge);
       request = next;
       void next.promise.then(source => {
-        if (current && request === next && source) setFailedKey(previous => previous === key ? undefined : previous);
+        if (current && request === next) {
+          if (source) setFailedKey(previous => previous === key ? undefined : previous);
+          else setFailedKey(key);
+        }
       }, () => {
         // Full-resolution originals can exhaust WebView RAM. Only show bounded thumbnails.
         if (current && request === next) setFailedKey(key);

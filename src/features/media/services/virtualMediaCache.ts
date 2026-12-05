@@ -1,5 +1,6 @@
 import type { MediaItem } from "../model/types";
 import type { FileViewMediaPage } from "./mediaRepository";
+import { withMediaDeadline } from "./mediaRequest";
 
 // Keep database pages behind a continuous grid without retaining every visited item.
 export class VirtualMediaCache {
@@ -16,6 +17,7 @@ export class VirtualMediaCache {
     private fetchPage: (offset: number) => Promise<FileViewMediaPage>,
     private changed: () => void,
     private maxPages = 8,
+    private timeoutMs = 15_000,
   ) {
     this.pages.set(firstPage.offset, firstPage);
     this.pageBytes.set(firstPage.offset, this.estimate(firstPage));
@@ -83,7 +85,7 @@ export class VirtualMediaCache {
       if (this.pending.size >= 2) break;
       if (this.pages.has(offset) || this.pending.has(offset) || this.errors.has(offset)) continue;
       this.pending.add(offset);
-      this.fetchPage(offset).then((page) => {
+      withMediaDeadline(Promise.resolve().then(() => this.fetchPage(offset)), this.timeoutMs, "Media page loading timed out. Refresh the gallery to retry.").then((page) => {
         if (!this.disposed && this.wanted.has(offset)) {
           this.pages.set(offset, page);
           this.pageBytes.set(offset, this.estimate(page));

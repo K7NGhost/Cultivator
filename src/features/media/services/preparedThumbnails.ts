@@ -9,14 +9,12 @@ import { ThumbnailWorkQueue } from "./thumbnailWorkQueue";
 import { CachedThumbnailBatcher } from "./cachedThumbnailBatcher";
 
 export const preparedThumbnails = new DecodedThumbnailCache(thumbnailCacheBytes(getPerformanceSettings()));
-const queue = new ThumbnailWorkQueue(thumbnailConcurrency(getPerformanceSettings()));
-const decodeQueue = new ThumbnailWorkQueue(thumbnailConcurrency(getPerformanceSettings()));
+let queue = new ThumbnailWorkQueue(thumbnailConcurrency(getPerformanceSettings()));
+let decodeQueue = new ThumbnailWorkQueue(thumbnailConcurrency(getPerformanceSettings()));
 // Small bounded batches keep obsolete scroll ranges from occupying the native
 // fingerprint workers while the next viewport waits behind them.
-const diskCache = new CachedThumbnailBatcher(readCachedMediaThumbnails, 32, 2);
+let diskCache = new CachedThumbnailBatcher(readCachedMediaThumbnails, 32, 2);
 subscribePerformanceSettings(() => {
-  queue.setConcurrency(thumbnailConcurrency(getPerformanceSettings()));
-  decodeQueue.setConcurrency(thumbnailConcurrency(getPerformanceSettings()));
   clearPreparedThumbnails();
   preparedThumbnails.setBudget(thumbnailCacheBytes(getPerformanceSettings()));
 });
@@ -33,6 +31,11 @@ export function clearPreparedThumbnails() {
   epoch++;
   for (const work of preparing.values()) work.controller.abort();
   preparing.clear();
+  // A full gallery refresh must not inherit occupied slots from an obsolete
+  // native lookup or a WebView decode that never settled after cancellation.
+  queue = new ThumbnailWorkQueue(thumbnailConcurrency(getPerformanceSettings()));
+  decodeQueue = new ThumbnailWorkQueue(thumbnailConcurrency(getPerformanceSettings()));
+  diskCache = new CachedThumbnailBatcher(readCachedMediaThumbnails, 32, 2);
   preparedThumbnails.clear();
   listeners.forEach((listener) => listener());
 }
@@ -82,6 +85,11 @@ export function prepareThumbnail(casePath: string, item: MediaItem, priority: Th
           request.release();
         }
       }, () => rank[current.priority], controller.signal);
+    }).catch(error => {
+      // Deadlines also stop any abortable fetch/decode left behind by the
+      // producer, so moving to another range cannot accumulate browser work.
+      controller.abort();
+      throw error;
     }).finally(() => {
       if (preparing.get(key) === current) preparing.delete(key);
     });

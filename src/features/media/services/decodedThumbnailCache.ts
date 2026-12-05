@@ -1,3 +1,5 @@
+import { withMediaDeadline } from "./mediaRequest";
+
 export type DecodedThumbnail = { source: string; bytes: number; dispose: () => void };
 
 // Strong image references retain browser resources without retaining React tiles.
@@ -70,9 +72,9 @@ export class DecodedThumbnailCache {
 }
 
 export async function decodeThumbnail(path: string, signal?: AbortSignal, edge = 256): Promise<DecodedThumbnail> {
-  const response = await fetch(path, { signal, cache: "no-store" });
+  const response = await withMediaDeadline(fetch(path, { signal, cache: "no-store" }), 15_000, "Thumbnail read timed out.", signal);
   if (!response.ok) throw new Error("Thumbnail could not be read.");
-  let blob = await response.blob();
+  let blob = await withMediaDeadline(response.blob(), 15_000, "Thumbnail read timed out.", signal);
   signal?.throwIfAborted();
   if (blob.size > 2 * 1024 * 1024) throw new Error("Thumbnail exceeds the preview size limit.");
   // Revocable URLs let eviction release browser resources as well as JS entries.
@@ -84,7 +86,7 @@ export async function decodeThumbnail(path: string, signal?: AbortSignal, edge =
   signal?.addEventListener("abort", abort, { once: true });
   image.src = source;
   try {
-    await image.decode();
+    await withMediaDeadline(image.decode(), 15_000, "Thumbnail decode timed out.", signal);
     signal?.throwIfAborted();
     if (image.naturalWidth > 256 || image.naturalHeight > 256) throw new Error("Invalid thumbnail dimensions.");
     // Dense grids retain a display-sized decode. Keeping every small tile at
@@ -95,12 +97,12 @@ export async function decodeThumbnail(path: string, signal?: AbortSignal, edge =
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Thumbnail resize unavailable.");
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+      blob = await withMediaDeadline(canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 }), 15_000, "Thumbnail resize timed out.", signal);
       signal?.throwIfAborted();
       dispose();
       source = URL.createObjectURL(blob);
       image.src = source;
-      await image.decode();
+      await withMediaDeadline(image.decode(), 15_000, "Thumbnail decode timed out.", signal);
       signal?.throwIfAborted();
     }
   } catch (error) { dispose(); throw error; }
