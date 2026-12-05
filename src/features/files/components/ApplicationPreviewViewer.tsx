@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { ChevronLeft, ChevronRight, Database, Video, Volume2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Database, LoaderCircle, Video, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -66,8 +66,8 @@ export function ApplicationPreviewViewer({
     return <SqliteDatabaseViewer path={selectedEntry.path} metadata={filePreview} />;
   }
 
-  if (filePreview.kind === "wav") {
-    return <AudioFileViewer key={filePreview.mediaPath} filePreview={filePreview} />;
+  if (filePreview.kind === "wav" || filePreview.kind === "caf") {
+    return <AudioFileViewer key={`${filePreview.kind}:${filePreview.mediaPath}`} filePreview={filePreview} />;
   }
 
   if (filePreview.kind === "html" && filePreview.mediaPath) {
@@ -175,7 +175,33 @@ function VideoFileViewer({ filePreview }: { filePreview: FileFormatPreview }) {
 function AudioFileViewer({ filePreview }: { filePreview: FileFormatPreview }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [failed, setFailed] = useState(false);
-  const source = filePreview.mediaPath ? convertFileSrc(filePreview.mediaPath) : "";
+  const [preparedSource, setPreparedSource] = useState("");
+  const [preparationError, setPreparationError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const needsPreparation = filePreview.kind === "caf";
+  const source = needsPreparation ? preparedSource : filePreview.mediaPath ? convertFileSrc(filePreview.mediaPath) : "";
+  useEffect(() => {
+    if (!needsPreparation || !filePreview.mediaPath) return;
+    let current = true, finished = false;
+    const requestId = crypto.randomUUID();
+    setPreparedSource(""); setPreparationError(null); setFailed(false);
+    const timer = window.setTimeout(() => {
+      if (!current) return;
+      current = false;
+      setPreparationError("Audio preview preparation timed out. Retry to load it again.");
+      void invoke("cancel_audio_preview", { requestId }).catch(() => {});
+    }, 150_000);
+    void invoke<string>("prepare_audio_preview", { path: filePreview.mediaPath, requestId }).then(path => {
+      if (current) setPreparedSource(convertFileSrc(path));
+    }).catch((error: unknown) => {
+      if (current) setPreparationError(error instanceof Error ? error.message : String(error));
+    }).finally(() => { finished = true; window.clearTimeout(timer); });
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+      if (!finished) void invoke("cancel_audio_preview", { requestId }).catch(() => {});
+    };
+  }, [needsPreparation, filePreview.mediaPath, attempt]);
   useEffect(() => {
     const player = audio.current;
     if (player && source && player.getAttribute("src") !== source) {
@@ -189,13 +215,16 @@ function AudioFileViewer({ filePreview }: { filePreview: FileFormatPreview }) {
     <div className="flex min-h-0 flex-col items-center justify-center gap-3 overflow-auto bg-muted/20 p-4">
       <Volume2 className="size-8 shrink-0 text-muted-foreground" aria-hidden="true" />
       {source ? <>
-        <audio ref={audio} src={source} controls preload="metadata" aria-label="WAV audio playback" className="w-full max-w-lg"
+        <audio key={source} ref={audio} src={source} controls preload="metadata" aria-label={`${filePreview.kind.toUpperCase()} audio playback`} className="w-full max-w-lg"
           onError={() => setFailed(true)} onLoadedMetadata={() => setFailed(false)} />
         {failed && <div role="alert" className="space-y-2 text-center text-xs text-muted-foreground">
-          <p>This WAV file could not be played. Its audio encoding may be unsupported or the file may be unavailable.</p>
+          <p>This {filePreview.kind.toUpperCase()} file could not be played. Its audio encoding may be unsupported or the file may be unavailable.</p>
           <Button size="xs" variant="outline" onClick={() => { setFailed(false); audio.current?.load(); }}>Retry</Button>
         </div>}
-      </> : <p className="text-muted-foreground">No audio preview available.</p>}
+        {needsPreparation && <p className="text-center text-[11px] text-muted-foreground">Playback uses a separate WAV preview. The original CAF file is unchanged.</p>}
+      </> : preparationError ? <div role="alert" className="space-y-2 text-center text-xs text-muted-foreground"><p>{preparationError}</p><Button size="xs" variant="outline" onClick={() => setAttempt(value => value + 1)}>Retry</Button></div>
+        : needsPreparation && filePreview.mediaPath ? <div role="status" className="flex items-center gap-2 text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />Preparing CAF audio preview...</div>
+        : <p className="text-muted-foreground">No audio preview available.</p>}
     </div>
     <MetadataSidebar filePreview={filePreview} icon="audio" />
   </div>;

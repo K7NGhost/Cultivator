@@ -62,7 +62,7 @@ const VIDEO_EXTENSIONS: &[&str] = &[
     "swf",
 ];
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "aiff", "aif", "flac", "wav", "m4a", "ape", "wma", "mp2", "mp1", "mp3", "aac", "mp4", "m4p",
+    "aiff", "aif", "flac", "wav", "caf", "m4a", "ape", "wma", "mp2", "mp1", "mp3", "aac", "mp4", "m4p",
     "m1a", "m2a", "m4r", "mpa", "m3u", "mid", "midi", "ogg",
 ];
 const ARCHIVE_EXTENSIONS: &[&str] = &[
@@ -2321,6 +2321,7 @@ fn inferred_mime_type(path: &Path) -> Option<&'static str> {
         "mkv" => Some("video/x-matroska"),
         "mp3" => Some("audio/mpeg"),
         "wav" => Some("audio/wav"),
+        "caf" => Some("audio/x-caf"),
         "flac" => Some("audio/flac"),
         "txt" | "log" => Some("text/plain"),
         "htm" | "html" => Some("text/html"),
@@ -2616,6 +2617,8 @@ pub fn run() {
             evidence::import_evidence,
             evidence::ensure_evidence_file,
             preview::video::prepare_video_preview,
+            preview::audio_playback::prepare_audio_preview,
+            preview::audio_playback::cancel_audio_preview,
             evidence::cancel_evidence_import,
             evidence::inspect_evidence_image,
             evidence::commit_evidence_import,

@@ -367,7 +367,7 @@ function buildAutopsyTree(
     createFileViewNode(
       "file-types:extension:audio",
       "Audio",
-      ".aiff, .aif, .flac, .wav, .m4a, .ape, .wma, .mp2, .mp1, .mp3, .aac, .mp4, .m4p, .m1a, .m2a, .m4r, .mpa, .m3u, .mid, .midi, .ogg",
+      ".aiff, .aif, .flac, .wav, .caf, .m4a, .ape, .wma, .mp2, .mp1, .mp3, .aac, .mp4, .m4p, .m1a, .m2a, .m4r, .mpa, .m3u, .mid, .midi, .ogg",
       options.fileViewCounts,
     ),
     createFileViewNode(
