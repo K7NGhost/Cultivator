@@ -1,0 +1,315 @@
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
+import type { DataSourcePluginTarget } from "@/features/datasources/model/types";
+import type { PythonPlugin } from "../model/types";
+import type { PluginOptionValues } from "../utils/pluginSelection";
+
+function getPluginTargetLabel(target: PythonPlugin["target"]) {
+  switch (target) {
+    case "android":
+      return "Android";
+    case "ios":
+      return "iOS";
+    case "windows":
+      return "Windows";
+    case "macos":
+      return "macOS";
+    case "infotainment":
+      return "Infotainment";
+    case "other":
+      return "Other";
+  }
+}
+
+const pluginTargetFilters: Array<{
+  target: DataSourcePluginTarget | "all";
+  label: string;
+}> = [
+  { target: "all", label: "All" },
+  { target: "infotainment", label: "Infotainment" },
+  { target: "android", label: "Android" },
+  { target: "ios", label: "iOS" },
+  { target: "windows", label: "Windows" },
+  { target: "macos", label: "macOS" },
+  { target: "other", label: "Other" },
+];
+
+type DatasourcePluginPickerProps = {
+  plugins: PythonPlugin[];
+  selectedPluginIds: string[];
+  setSelectedPluginIds: Dispatch<SetStateAction<string[]>>;
+  pluginOptionValues: PluginOptionValues;
+  setPluginOptionValues: Dispatch<SetStateAction<PluginOptionValues>>;
+  datasourceName: string;
+  sourceCount: number;
+  isPluginsLoading: boolean;
+  error: string | null;
+  disabled?: boolean;
+  className?: string;
+};
+
+export function DatasourcePluginPicker({ plugins, selectedPluginIds, setSelectedPluginIds,
+  pluginOptionValues, setPluginOptionValues, datasourceName, sourceCount, isPluginsLoading,
+  error, disabled = false, className }: DatasourcePluginPickerProps) {
+  const [pluginFilter, setPluginFilter] = useState("");
+  const [pluginTargetFilter, setPluginTargetFilter] = useState<DataSourcePluginTarget | "all">("all");
+  const [activePluginId, setActivePluginId] = useState("");
+  const visiblePlugins = useMemo(() => {
+    const query = pluginFilter.trim().toLowerCase();
+    return plugins.filter((plugin) =>
+      (pluginTargetFilter === "all" || plugin.target === pluginTargetFilter) &&
+      (!query || [plugin.name, plugin.type, plugin.description, plugin.id, getPluginTargetLabel(plugin.target)]
+        .some((value) => value.toLowerCase().includes(query))));
+  }, [plugins, pluginFilter, pluginTargetFilter]);
+  const activePlugin = visiblePlugins.find((plugin) => plugin.id === activePluginId) ?? visiblePlugins[0] ?? null;
+  function togglePlugin(plugin: PythonPlugin, selected: boolean) {
+    setSelectedPluginIds((ids) => selected ? Array.from(new Set([...ids, plugin.id])) : ids.filter((id) => id !== plugin.id));
+  }
+  return (
+    <fieldset
+      disabled={disabled || isPluginsLoading}
+      aria-label="Datasource plugins"
+      aria-busy={isPluginsLoading}
+      className={cn("grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)] gap-2", className)}
+    >
+      <div className="flex min-h-0 min-w-0 flex-col gap-2">
+        <div className="rounded-sm border">
+          <div className="flex h-8 items-center justify-between border-b px-2">
+            <div className="text-xs font-medium uppercase text-muted-foreground">
+              Plugins
+            </div>
+            <Badge variant="secondary" className="h-5 rounded-sm text-[11px]">
+              {selectedPluginIds.length} selected
+            </Badge>
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-1 p-2">
+            <Input
+              className="h-8 rounded-sm text-xs"
+              value={pluginFilter}
+              aria-label="Filter plugins"
+              placeholder="Filter by name, type, or id"
+              onChange={(event) => setPluginFilter(event.target.value)}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-7 rounded-sm px-2 text-xs"
+              disabled={visiblePlugins.length === 0}
+              onClick={() =>
+                setSelectedPluginIds((ids) => Array.from(new Set([
+                  ...ids, ...visiblePlugins.map((plugin) => plugin.id),
+                ])))
+              }
+            >
+              Select All
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-7 rounded-sm px-2 text-xs"
+              disabled={selectedPluginIds.length === 0}
+              onClick={() => setSelectedPluginIds([])}
+            >
+              Unselect All
+            </Button>
+            <div className="col-span-3 flex flex-wrap gap-1">
+              {pluginTargetFilters.map((targetFilter) => {
+                const isSelected =
+                  pluginTargetFilter === targetFilter.target;
+
+                return (
+                  <Button
+                    key={targetFilter.target}
+                    type="button"
+                    variant={isSelected ? "secondary" : "outline"}
+                    size="xs"
+                    className="h-7 rounded-sm px-2 text-[11px]"
+                    onClick={() => setPluginTargetFilter(targetFilter.target)}
+                  >
+                    {targetFilter.label}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto rounded-sm border">
+          {error ? <div role="alert" className="p-3 text-xs text-destructive">{error}</div> : visiblePlugins.length > 0 ? (
+            <div className="divide-y">
+              {visiblePlugins.map((plugin) => {
+                const isSelected = selectedPluginIds.includes(
+                  plugin.id,
+                );
+                const isActive = activePlugin?.id === plugin.id;
+
+                return (
+                  <label
+                    key={plugin.id}
+                    className={cn(
+                      "grid cursor-pointer grid-cols-[1rem_minmax(0,1fr)] items-start gap-2 px-2 py-2 text-xs hover:bg-accent",
+                      isActive && "bg-accent",
+                    )}
+                    onClick={() => setActivePluginId(plugin.id)}
+                  >
+                    <Checkbox
+                      aria-label={`Select ${plugin.name}`}
+                      checked={isSelected}
+                      onCheckedChange={(checked) => {
+                        togglePlugin(plugin, checked === true);
+                      }}
+                    />
+                    <span className="min-w-0 space-y-1">
+                      <span className="block truncate text-xs font-medium leading-none">
+                        {plugin.name}
+                      </span>
+                      <span className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-1 text-[11px] leading-tight">
+                        <Badge
+                          variant="secondary"
+                          className="h-4 shrink-0 rounded-sm px-1 text-[10px]"
+                        >
+                          {plugin.type}
+                        </Badge>
+                        <span className="block truncate text-muted-foreground">
+                          {plugin.description}
+                        </span>
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid h-full place-items-center px-3 text-center text-xs text-muted-foreground">
+              {isPluginsLoading ? "Loading plugins" : "No plugins found."}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex min-h-0 min-w-0 flex-col rounded-sm border">
+        <div className="flex h-8 items-center border-b px-2">
+          <div className="text-xs font-medium uppercase text-muted-foreground">
+            Options
+          </div>
+        </div>
+        {activePlugin ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2 text-xs">
+            <div className="min-w-0">
+              <div className="truncate font-medium">
+                {activePlugin.name}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <Badge
+                  variant="secondary"
+                  className="h-4 rounded-sm px-1 text-[10px]"
+                >
+                  {getPluginTargetLabel(activePlugin.target)}
+                </Badge>
+                <span className="truncate text-[11px] text-muted-foreground">
+                  {activePlugin.id}
+                </span>
+              </div>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {activePlugin.description}
+            </p>
+            <label className="flex items-center gap-2 rounded-sm border px-2 py-1.5">
+              <Checkbox
+                checked={selectedPluginIds.includes(activePlugin.id)}
+                onCheckedChange={(checked) => {
+                  togglePlugin(activePlugin, checked === true);
+                }}
+              />
+              <span>Run plugin</span>
+            </label>
+            <Separator />
+            <div className="grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1">
+              <div className="text-muted-foreground">Datasource</div>
+              <div className="truncate">{datasourceName}</div>
+              <div className="text-muted-foreground">Sources</div>
+              <div>{sourceCount}</div>
+              <div className="text-muted-foreground">Mode</div>
+              <div>{activePlugin.mode}</div>
+              <div className="text-muted-foreground">Type</div>
+              <div className="truncate">{activePlugin.type}</div>
+              <div className="text-muted-foreground">Target</div>
+              <div>{getPluginTargetLabel(activePlugin.target)}</div>
+            </div>
+            {(activePlugin.options ?? []).length > 0 ? (
+              <div className="mt-auto grid gap-2 rounded-sm border p-2">
+                {activePlugin.options?.map((option) => (
+                  <label key={option.id} className="grid gap-1">
+                    {option.type === "checkbox" ? (
+                      <span className="flex items-center gap-2">
+                        <Checkbox
+                          aria-label={option.label}
+                          checked={(pluginOptionValues[activePlugin.id]?.[option.id] ?? option.defaultValue) === "true"}
+                          onCheckedChange={(checked) => {
+                            setPluginOptionValues((current) => ({
+                              ...current,
+                              [activePlugin.id]: {
+                                ...current[activePlugin.id],
+                                [option.id]: String(checked === true),
+                              },
+                            }));
+                          }}
+                        />
+                        <span className="font-medium">{option.label}</span>
+                      </span>
+                    ) : <>
+                    <span className="font-medium">{option.label}</span>
+                    <select
+                      className="h-7 rounded-sm border bg-background px-2 text-xs"
+                      value={
+                        pluginOptionValues[activePlugin.id]?.[
+                          option.id
+                        ] ?? option.defaultValue
+                      }
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setPluginOptionValues((current) => ({
+                          ...current,
+                          [activePlugin.id]: {
+                            ...current[activePlugin.id],
+                            [option.id]: value,
+                          },
+                        }));
+                      }}
+                    >
+                      {option.choices.map((choice) => (
+                        <option key={choice.value} value={choice.value}>
+                          {choice.label}
+                        </option>
+                      ))}
+                    </select>
+                    </>}
+                    {option.description && (
+                      <span className="text-[10px] text-muted-foreground">
+                        {option.description}
+                      </span>
+                    )}
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-auto rounded-sm border border-dashed px-2 py-2 text-[11px] text-muted-foreground">
+                This plugin does not expose configurable options yet.
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="grid flex-1 place-items-center px-3 text-center text-xs text-muted-foreground">
+            Select a plugin to view options.
+          </div>
+        )}
+      </div>
+    </fieldset>
+  );
+}

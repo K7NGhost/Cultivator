@@ -77,11 +77,38 @@ pub(super) async fn ensure(
     generation: u64,
 ) -> Result<Option<(i64, i64)>, String> {
     validate(request)?;
-    if !active(request) {
+    ensure_matches(
+        cache,
+        &request.query,
+        &request.column_filters,
+        columns,
+        view_key,
+        generation,
+    )
+    .await
+}
+
+/// Fills `view_matches` for a search and column filters; `None` when no filter is active.
+pub(super) async fn ensure_matches(
+    cache: &SqlitePool,
+    query: &str,
+    column_filters: &[ColumnFilter],
+    columns: &[Column],
+    view_key: &str,
+    generation: u64,
+) -> Result<Option<(i64, i64)>, String> {
+    if query.len() > 4096
+        || column_filters.len() > 256
+        || column_filters
+            .iter()
+            .any(|item| item.value.len() > 4096 || item.key.len() > 4096)
+    {
+        return Err("Keep artifact searches and filter values within 4096 UTF-8 bytes, with at most 256 column filters.".into());
+    }
+    if query.trim().is_empty() && !column_filters.iter().any(ColumnFilter::active) {
         return Ok(None);
     }
-    let mut filters: Vec<_> = request
-        .column_filters
+    let mut filters: Vec<_> = column_filters
         .iter()
         .filter(|item| item.active())
         .cloned()
@@ -97,7 +124,7 @@ pub(super) async fn ensure(
         filter.value = filter.value.to_lowercase();
     }
     filters.sort_by(|a, b| a.key.cmp(&b.key));
-    let query = request.query.trim().to_lowercase();
+    let query = query.trim().to_lowercase();
     let signature = serde_json::to_vec(&("filters-v1", view_key, &query, &filters))
         .map_err(|e| e.to_string())?;
     let fingerprint = format!("{:x}", Sha256::digest(signature));

@@ -92,7 +92,7 @@ async function ensureDataSourceTables(databasePath: string) {
 
 export async function createDataSource(
   input: CreateDataSourceInput,
-): Promise<DataSourceRecord> {
+): Promise<DataSourceRecord & { importWarnings: string[] }> {
   const name = input.name.trim().replace(/\s+/g, " ");
 
   if (!name) {
@@ -113,7 +113,7 @@ export async function createDataSource(
   await ensureDataSourceTables(input.caseDatabasePath);
   const datasourceId = createId("datasource");
   input.onImportStarted?.(datasourceId);
-  const imported = await invoke<{ paths: string[]; originalPaths: string[]; manifestPath: string }>("import_evidence", {
+  const imported = await invoke<{ paths: string[]; originalPaths: string[]; manifestPath: string; warnings?: string[] }>("import_evidence", {
     request: { caseFolderPath: input.caseFolderPath, datasourceId, sourceType: input.type,
       paths: normalizedPaths, partition: input.partition ?? null },
   });
@@ -146,7 +146,7 @@ export async function createDataSource(
 
   notifyDataSourcesChanged(input.caseId);
 
-  return nextDataSource;
+  return { ...nextDataSource, importWarnings: imported.warnings ?? [] };
 }
 
 export function notifyDataSourcesChanged(caseId: string) {

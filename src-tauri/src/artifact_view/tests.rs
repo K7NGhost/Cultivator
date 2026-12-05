@@ -769,3 +769,54 @@ async fn profile_case_snapshot() {
     source.close().await;
     cache.close().await;
 }
+
+#[tokio::test]
+async fn table_tags_apply_to_every_row_or_only_filtered_matches() {
+    let (_folder, source, cache, path) = fixture().await;
+    add(
+        &source,
+        "one",
+        table(json!([{"id":1,"name":"Alpha"},{"id":2,"name":"Beta"},{"id":1,"name":"Alpha"}])),
+    )
+    .await;
+    add(&source, "two", table(json!([{"id":3,"name":"Gamma"}]))).await;
+    let both = request(&["one", "two"]);
+    build(&source, &cache, &both).await;
+    let none = Vec::<filters::ColumnFilter>::new();
+    let beta = vec![filters::ColumnFilter {
+        key: "name".into(),
+        operator: filters::Operator::Contains,
+        value: "BETA".into(),
+    }];
+
+    let filtered = tags::set_artifact_table_tag(path.clone(), "test".into(), String::new(), beta.clone(), "Bookmark".into(), true)
+        .await
+        .unwrap();
+    assert_eq!((filtered.rows, filtered.occurrences), (1, 1));
+    assert_eq!(filtered.tags[0].occurrences, 1);
+
+    let all = tags::set_artifact_table_tag(path.clone(), "test".into(), String::new(), none.clone(), " bookmark ".into(), true)
+        .await
+        .unwrap();
+    assert_eq!((all.rows, all.occurrences), (3, 4));
+    assert_eq!(all.tags[0].name, "Bookmark", "existing tag casing is reused");
+    assert_eq!(all.tags[0].occurrences, 4);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifact_row_tags").fetch_one(&source).await.unwrap(),
+        4
+    );
+
+    let removed = tags::set_artifact_table_tag(path.clone(), "test".into(), "alpha".into(), none.clone(), "Bookmark".into(), false)
+        .await
+        .unwrap();
+    assert_eq!((removed.rows, removed.occurrences), (1, 2));
+    assert!(removed.tags.is_empty());
+    let remaining = tags::artifact_table_tags(path.clone(), "test".into(), String::new(), none)
+        .await
+        .unwrap();
+    assert_eq!(remaining.tags[0].occurrences, 2, "rows outside the search keep their tag");
+    assert!(
+        tags::set_artifact_table_tag(path, "stale".into(), String::new(), vec![], "Bookmark".into(), true).await.is_err(),
+        "a stale view key is rejected"
+    );
+}

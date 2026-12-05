@@ -130,7 +130,7 @@ fn streamable_http_works_without_authentication_and_keeps_origin_protection() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{modern}");
-    assert_eq!(modern["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(modern["result"]["tools"].as_array().unwrap().len(), 22);
     let (status, data) = post(
         &router,
         None,
@@ -140,7 +140,7 @@ fn streamable_http_works_without_authentication_and_keeps_origin_protection() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{data}");
-    assert_eq!(data["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(data["result"]["tools"].as_array().unwrap().len(), 22);
     let (status, data) = post(
         &router,
         None,
@@ -312,6 +312,21 @@ fn tools_reuse_case_services_and_reject_stale_scopes_and_disabled_semantic_acces
         configure_case_indexer(Some(path.clone()), options.clone()).unwrap();
         let current = invoke("case_status", json!({})).await.unwrap();
         let id = current["caseId"].as_str().unwrap();
+        assert_eq!(current["collections"]["parsedArtifacts"]["discoveryScanRequired"],false);
+        let coverage=invoke("get_evidence_coverage",json!({"caseId":id})).await.unwrap();
+        assert_eq!(coverage["data"]["files"],0);assert_eq!(coverage["data"]["isArtifactCatalog"],false);assert_eq!(coverage["data"]["scanRequiredForFileInspection"],false);
+        let source=folder.path().join("source-cache.bin");std::fs::write(&source,b"Useful binary source string").unwrap();
+        let index_root=crate::indexing::engine_root(std::path::Path::new(&path));std::fs::create_dir_all(&index_root).unwrap();
+        let inventory=sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(index_root.join("checkpoints.sqlite")).create_if_missing(true)).await.unwrap();
+        sqlx::query("CREATE TABLE items(stage INTEGER,key TEXT,source TEXT,size INTEGER,fingerprint TEXT,data TEXT)").execute(&inventory).await.unwrap();
+        sqlx::query("INSERT INTO items VALUES(0,?,?,27,'v1','{}')").bind(source.to_str().unwrap()).bind(source.to_str().unwrap()).execute(&inventory).await.unwrap();
+        let found=invoke("search_files",json!({"caseId":id,"query":"source-cache"})).await.unwrap();assert_eq!(found["data"]["files"][0]["path"],source.to_str().unwrap());
+        let raw=invoke("read_file",json!({"caseId":id,"path":source.to_str().unwrap(),"length":27})).await.unwrap();assert_eq!(raw["data"]["utf8"],"Useful binary source string");
+        let strings=invoke("extract_file_strings",json!({"caseId":id,"path":source.to_str().unwrap(),"length":27})).await.unwrap();assert_eq!(strings["data"]["collection"],"source_string_observations");assert!(strings["data"].get("profile").is_none());assert!(strings["data"]["strings"].as_array().unwrap().iter().any(|s|s["text"]=="Useful binary source string"));
+        assert!(invoke("read_file",json!({"caseId":id,"path":path})).await.is_err());
+        assert_eq!(invoke("get_evidence_coverage",json!({"caseId":id})).await.unwrap()["data"]["files"],0,"Inspecting source bytes does not require or fabricate saved discovery inventory");
+        inventory.close().await;
+
         let catalog = invoke("list_artifacts", json!({"caseId":id,"query":"messages","limit":1})).await.unwrap();
         assert_eq!(catalog["data"]["total"], 1);
         assert_eq!(catalog["data"]["items"][0]["id"], "record");
@@ -328,7 +343,7 @@ fn tools_reuse_case_services_and_reject_stale_scopes_and_disabled_semantic_acces
         assert_eq!(evidence["data"]["sources"][0]["source"], "/messages.db");
         assert!(invoke("search_semantic", json!({"caseId":id,"query":"antiques","limit":101})).await.is_err());
         let restricted = tools::CaseTools::new(Config { allow_semantic: false, ..Config::default() }, CancellationToken::new());
-        assert_eq!(restricted.definitions().len(), 5);
+        assert_eq!(restricted.definitions().len(), 21);
         assert!(restricted.execute("search_semantic", json!({"caseId":id,"query":"antiques"}), CancellationToken::new()).await.is_err());
         assert!(restricted.execute("retrieve_evidence", json!({"caseId":id,"query":"antiques","semantic":true}), CancellationToken::new()).await.is_err());
         configure_case_indexer(None, options.clone()).unwrap();

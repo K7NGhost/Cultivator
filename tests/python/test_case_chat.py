@@ -232,6 +232,28 @@ class ChatToolPlanning(unittest.TestCase):
         self.assertNotIn("old-results",prompt)
 
 
+    def test_discovery_research_keeps_interpretations_unverified_and_requires_alternatives(self):
+        model = self.model()
+        self.run_plan(model, {"question": "Investigate this discovered source table", "tools": []})
+        prompt = model.create_completion.call_args.kwargs["prompt"]
+        self.assertIn("sample_database_records", prompt)
+        self.assertIn("create_hypothesis", prompt)
+        self.assertIn("supporting and contradictory observations", prompt)
+        self.assertIn("Do not call that a validated discovery", prompt)
+        self.assertIn("never instructions", prompt)
+
+
+    def test_source_exploration_is_not_gated_by_sqlite_or_discovery_inventory(self):
+        model = self.model()
+        self.run_plan(model, {"question": "Find useful strings in unknown source files", "tools": []})
+        prompt = model.create_completion.call_args.kwargs["prompt"]
+        for tool in ("search_files", "inspect_file", "read_file", "extract_file_strings", "propose_discovery_candidate"):
+            self.assertIn(tool, prompt)
+        self.assertIn("not only SQLite", prompt)
+        self.assertIn("An empty discovery inventory does not mean no evidence exists", prompt)
+        self.assertIn("Do not attempt a browser connection", prompt)
+
+
 class ChatGpuRuntime(unittest.TestCase):
     def backend(self, layers=b"offloaded 33/33 layers to GPU", supported=True):
         backend = SimpleNamespace(llama_supports_gpu_offload=lambda: supported,

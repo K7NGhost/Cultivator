@@ -30,7 +30,10 @@ import { SettingsPage } from "@/features/settings/SettingsPage";
 import { initializePerformanceSettings } from "@/features/settings/performanceSettings";
 import { useCaseIndexer } from "@/features/settings/indexingSettings";
 
+import { DiscoveryPage } from "@/features/discovery/DiscoveryPage";
+
 const workspaceRoutes = [
+  { path: "/discovery", element: <DiscoveryPage /> },
   { path: "/chat", element: <ChatPage /> },
   { path: "/map", element: <MapTabsPage /> },
   { path: "/settings", element: <SettingsPage /> },

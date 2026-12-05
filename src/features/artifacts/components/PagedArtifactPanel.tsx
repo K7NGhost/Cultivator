@@ -12,7 +12,9 @@ import { ArtifactValue } from "./ArtifactValue";
 import { readableArtifactValue } from "../utils/readableArtifactValue";
 import { ArtifactRowDetails } from "./ArtifactRowDetails";
 import { ArtifactDataPreview } from "./ArtifactDataPreview";
-import { ArtifactRowContextMenu, ArtifactRowTagButton } from "./ArtifactRowTagMenu";
+import { ArtifactRowContextMenu, ArtifactRowTagButton, ArtifactTableTagButton } from "./ArtifactRowTagMenu";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useArtifactTableTags } from "../hooks/useArtifactTableTags";
 import { ArtifactRowTagDialog } from "./ArtifactRowTagDialog";
 import { useArtifactRowTags } from "../hooks/useArtifactRowTags";
 import { useArtifactDetailTab } from "../hooks/useArtifactDetailTab";
@@ -119,7 +121,15 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
   const filtered = artifactQueryActive(filters.applied);
   const updating = loading || filters.pending;
   const rowTags = useArtifactRowTags(databasePath, page?.viewKey ?? "", page?.rows.map((row) => row.key) ?? [], !updating && tab === "table" && !!page);
-  useEffect(() => { setTagTarget(null); }, [databasePath, idsKey, revision]);
+  const tableTags = useArtifactTableTags(databasePath, page?.viewKey ?? "", appliedQuery, !updating && tab === "table" && !!page);
+  const [tableTagCustom, setTableTagCustom] = useState(false);
+  const [tableTagRemoval, setTableTagRemoval] = useState<string | null>(null);
+  const tableScopeLabel = tableTags.state ? `${tableTags.state.rows.toLocaleString()} ${filtered ? "matching " : ""}rows · ${tableTags.state.occurrences.toLocaleString()} occurrences` : "";
+  async function assignTableTag(name: string, assigned: boolean) {
+    await tableTags.assign(name, assigned);
+    rowTags.refresh();
+  }
+  useEffect(() => { setTagTarget(null); setTableTagCustom(false); setTableTagRemoval(null); }, [databasePath, idsKey, revision, filterKey]);
   useEffect(() => subscribeArtifactTagChanges(databasePath, () => {
     if (taggedOnly) { setOffset(0); setPreviousOffsets([]); setRetry((value) => value + 1); }
   }), [databasePath, taggedOnly]);
@@ -183,10 +193,25 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
       : error ? <div role="alert" className="p-3 text-xs text-destructive">{error}<Button className="ml-2" size="sm" onClick={() => setRetry(retry + 1)}>Retry</Button></div>
       : !page ? <div role="status" className="grid min-h-0 flex-1 place-items-center text-xs text-muted-foreground">Loading artifact rows…</div>
       : <>
-        <div className="shrink-0 border-b px-2 py-1 text-[11px] text-muted-foreground">{updating ? <span role="status">{viewReady ? "Updating artifact results…" : "Showing the first entries while the remaining entries load…"}</span> : <>{page.total.toLocaleString()}{filtered ? ` of ${(page.unfilteredTotal ?? page.total).toLocaleString()} matching` : ""} entries · {page.totalOccurrences.toLocaleString()} occurrences</>}
+        <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 text-[11px] text-muted-foreground"><div className="min-w-0 flex-1">{updating ? <span role="status">{viewReady ? "Updating artifact results…" : "Showing the first entries while the remaining entries load…"}</span> : <>{page.total.toLocaleString()}{filtered ? ` of ${(page.unfilteredTotal ?? page.total).toLocaleString()} matching` : ""} entries · {page.totalOccurrences.toLocaleString()} occurrences</>}
           {taggedOnly && <span> · Tagged rows only</span>}
           {page.shortened && <span> · Long values are shortened; open Properties to inspect the original JSON.</span>}
         </div>
+          {tab === "table" && page.total > 0 && <ArtifactTableTagButton
+            busy={tableTags.busy}
+            title={`Tag all ${tableScopeLabel}`}
+            tags={tableTags.state?.tags ?? []}
+            availableTags={tableTags.state?.availableTags ?? rowTags.availableTags}
+            occurrences={tableTags.state?.occurrences ?? 0}
+            disabled={updating || tableTags.busy || rowTags.busy || !tableTags.ready}
+            onSelect={() => undefined}
+            onCustom={() => setTableTagCustom(true)}
+            onToggle={(name, assigned) => {
+              if (assigned) void assignTableTag(name, true).catch(() => undefined);
+              else setTableTagRemoval(name);
+            }} />}
+        </div>
+        {tableTags.error && <div role="alert" className="shrink-0 border-b p-2 text-xs text-destructive">{tableTags.error}<Button className="ml-2 h-6 text-xs" variant="outline" size="sm" disabled={tableTags.busy} onClick={tableTags.refresh}>Reload table tags</Button></div>}
         {rowTags.error && <div role="alert" className="shrink-0 border-b p-2 text-xs text-destructive">{rowTags.error}<Button className="ml-2 h-6 text-xs" variant="outline" size="sm" disabled={rowTags.busy} onClick={rowTags.refresh}>Reload tags</Button></div>}
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {tab === "preview" ? previewTable && <ArtifactDataPreview table={previewTable} sourceArtifacts={selected} pageOnly selectedRowIndex={page.rows.findIndex((row) => row.key === selectedRowKey)} onSelectRow={(index) => setSelectedRowKey(page.rows[index]?.key ?? "")} fallback={<div className="min-h-0 flex-1 overflow-auto p-3 text-xs"><p className="mb-3 text-muted-foreground">Selected entry on this page</p>
@@ -218,6 +243,18 @@ export function PagedArtifactPanel({ databasePath, revision, artifact, artifacts
             <Button variant="outline" size="sm" disabled={updating || page.nextOffset >= page.total} onClick={() => { setPreviousOffsets([...previousOffsets, offset]); setOffset(page.nextOffset); }}>Next entries</Button></div>
         </div>
       </>}
+    {tableTagCustom && <ArtifactRowTagDialog occurrences={tableTags.state?.occurrences ?? 0} availableTags={tableTags.state?.availableTags ?? rowTags.availableTags} busy={tableTags.busy}
+      title="Tag entire table" description={`Applies the tag to all ${tableScopeLabel}${filtered ? " that match the current search and filters" : " in this table"}.`}
+      onClose={() => setTableTagCustom(false)} onSave={async (name) => { await assignTableTag(name, true); setTableTagCustom(false); }} />}
+    {tableTagRemoval && <Dialog open onOpenChange={(open) => { if (!open && !tableTags.busy) setTableTagRemoval(null); }}>
+      <DialogContent className="sm:max-w-sm" showCloseButton={!tableTags.busy}>
+        <DialogHeader><DialogTitle className="text-sm">Remove tag from table</DialogTitle>
+          <DialogDescription className="text-xs">Remove “{tableTagRemoval}” from all {tableScopeLabel}{filtered ? " that match the current search and filters" : " in this table"}? Tags on rows outside this table are kept.</DialogDescription></DialogHeader>
+        {tableTags.error && <p role="alert" className="text-xs text-destructive">{tableTags.error}</p>}
+        <DialogFooter><Button type="button" variant="outline" size="sm" disabled={tableTags.busy} onClick={() => setTableTagRemoval(null)}>Cancel</Button>
+          <Button type="button" variant="destructive" size="sm" disabled={tableTags.busy} onClick={() => { void assignTableTag(tableTagRemoval, false).then(() => setTableTagRemoval(null)).catch(() => undefined); }}>{tableTags.busy ? "Removing…" : "Remove tag"}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>}
     {tagTarget && <ArtifactRowTagDialog occurrences={tagTarget.row.occurrenceCount} availableTags={rowTags.availableTags} busy={rowTags.busy} onClose={() => setTagTarget(null)} onSave={async (name) => {
       if (tagTarget.viewKey !== page?.viewKey) throw new Error("The artifact view changed. Select its row again.");
       await rowTags.assign(tagTarget.row.key, name, true); setTagTarget(null);

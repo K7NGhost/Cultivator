@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub enum ReportSection {
     CaseInformation,
+    Discovery,
     /// Retired: kept so older saved report manifests still load.
     EvidenceSources,
     Artifacts,
@@ -22,6 +23,7 @@ impl ReportSection {
         matches!(
             self,
             Self::CaseInformation
+                | Self::Discovery
                 | Self::Artifacts
                 | Self::Media
                 | Self::MapPoints
@@ -31,6 +33,7 @@ impl ReportSection {
     pub fn id(self) -> &'static str {
         match self {
             Self::CaseInformation => "caseInformation",
+            Self::Discovery => "discovery",
             Self::EvidenceSources => "evidenceSources",
             Self::Artifacts => "artifacts",
             Self::Media => "media",
@@ -43,6 +46,7 @@ impl ReportSection {
     pub fn title(self) -> &'static str {
         match self {
             Self::CaseInformation => "Case information",
+            Self::Discovery => "Discovery observations and hypotheses",
             Self::EvidenceSources => "Evidence sources",
             Self::Artifacts => "Tagged artifact records",
             Self::Media => "Classified media",

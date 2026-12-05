@@ -27,6 +27,7 @@ use tauri::{Emitter, Manager};
 mod artifact_view;
 mod chat;
 mod drone;
+mod discovery;
 mod evidence;
 mod file_view_scan;
 mod indexing;
@@ -1800,12 +1801,13 @@ async fn read_sqlite_table_rows(
 
 async fn open_readonly_sqlite_database(path: &str) -> Result<SqlitePool, String> {
     let owned = path.to_string();
-    tokio::task::spawn_blocking(move || {
+    // Databases inside ZIPs and disk images are virtual paths; open the extracted local copy
+    // (staged together with any -wal/-shm/-journal companions), not the virtual path.
+    let path = tokio::task::spawn_blocking(move || {
         evidence::ensure_family(Path::new(&owned), &AtomicBool::new(false))
     })
     .await
     .map_err(|e| e.to_string())??;
-    let path = PathBuf::from(path);
 
     if !path.is_file() {
         return Err("SQLite path is not a file.".to_string());
@@ -1928,7 +1930,8 @@ fn build_tree_node(path: &Path, depth: usize) -> Result<DirectoryTreeNode, Strin
         };
         return Ok(DirectoryTreeNode {
             id: path.to_string_lossy().into_owned(),
-            name: display_name(path),
+            name: metadata.evidence_path.rsplit('/').find(|part| !part.is_empty())
+                .map(str::to_owned).unwrap_or_else(|| display_name(path)),
             path: path.to_string_lossy().into_owned(),
             kind: if metadata.metadata.kind == inodex::filesystem::FileKind::Directory {
                 EntryKind::Directory
@@ -2353,9 +2356,10 @@ fn build_directory_entry(path: &Path) -> Result<DirectoryEntry, String> {
     if let Some(file) = evidence::indexed_metadata(path)? {
         let directory = file.metadata.kind == inodex::filesystem::FileKind::Directory;
         return Ok(DirectoryEntry {
-            display_path: None,
+            display_path: Some(file.evidence_path.clone()),
             id: path.to_string_lossy().into_owned(),
-            name: display_name(path),
+            name: file.evidence_path.rsplit('/').find(|part| !part.is_empty())
+                .map(str::to_owned).unwrap_or_else(|| display_name(path)),
             path: path.to_string_lossy().into_owned(),
             kind: if directory {
                 EntryKind::Directory
@@ -2575,6 +2579,20 @@ pub fn run() {
         .manage(SearchRegistry::default())
         .manage(mcp::Service::default())
         .invoke_handler(tauri::generate_handler![
+            discovery::binary::discovery_decode_bytes,
+            discovery::differential::discovery_compare,
+            discovery::specification::discovery_propose_specification,
+            discovery::specification::discovery_validate_specification,
+            discovery::specification::discovery_approve_specification,
+            discovery::research::discovery_files,
+            discovery::research::discovery_profile,
+            discovery::research::discovery_sample,
+            discovery::research::discovery_bytes,
+            discovery::research::discovery_candidate,
+            discovery::research::discovery_hypothesis,
+            discovery::discovery_scan,
+            discovery::discovery_dashboard,
+            discovery::discovery_review,
             zip_browser::zip_directory_page,
             mcp::mcp_status,
             mcp::mcp_start,
@@ -2648,6 +2666,8 @@ pub fn run() {
             artifact_view::tags::artifact_row_tags,
             artifact_view::tags::tagged_artifact_catalog,
             artifact_view::tags::set_artifact_row_tag,
+            artifact_view::tags::artifact_table_tags,
+            artifact_view::tags::set_artifact_table_tag,
             artifact_view::cancel_artifact_view,
             delete_plugin_artifact,
             delete_plugin_artifacts,

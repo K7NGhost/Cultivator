@@ -1,5 +1,5 @@
 /** Sections new reports can include. */
-export type ReportSection = "caseInformation" | "artifacts" | "media" | "mapPoints" | "dronePoints";
+export type ReportSection = "caseInformation" | "discovery" | "artifacts" | "media" | "mapPoints" | "dronePoints";
 /** Retired sections that may still appear in older saved reports. */
 type LegacyReportSection = "evidenceSources" | "timeline" | "processingLog";
 export type SavedReportSection = ReportSection | LegacyReportSection;
@@ -38,6 +38,7 @@ export type ReportLibrary = { reports: ReportRecord[]; warnings: string[] };
 
 export const REPORT_SECTIONS: ReadonlyArray<{ id: ReportSection; label: string; description: string; unit: string }> = [
   { id: "caseInformation", label: "Case information", description: "Case name, reference number, examiner and description.", unit: "case" },
+  { id: "discovery", label: "Discovery observations and hypotheses", description: "Source references, deterministic ranking observations, unverified hypotheses and extraction review states. Acceptance is kept separate from semantic validation.", unit: "candidates" },
   { id: "artifacts", label: "Tagged artifact records", description: "Only rows you tagged on the Artifacts page, filtered by the tags chosen below.", unit: "tagged rows" },
   { id: "mapPoints", label: "Saved map points", description: "Examiner-saved date ranges from the general map, with source references and coordinates.", unit: "points" },
   { id: "dronePoints", label: "Saved drone points", description: "Examiner-saved flight points and their telemetry.", unit: "points" },

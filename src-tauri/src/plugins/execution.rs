@@ -1,6 +1,7 @@
 use super::*;
 use crate::jobs::{JobManager, Workload};
 use job_persistence::{map_job, recover_case, session_id, set_status};
+mod stages;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,15 +71,12 @@ pub async fn submit_plugin_run(
     let mut admission = manager.reserve(ids.len())?;
     let related = ids
         .iter()
-        .map(|id| {
+        .filter_map(|id| {
             builtin::plugin(id)
                 .map(|p| p.manifest())
                 .or_else(|| plugins.get(id).map(|p| p.manifest.clone()))
-                .ok_or_else(|| {
-                    format!("Plugin '{id}' is not installed or has an invalid manifest.")
-                })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect();
     plugins.retain(|id, _| seen.contains(id));
     let run_id = request
         .run_id
@@ -213,130 +211,24 @@ async fn execute_run(context: RunContext, jobs: Vec<PluginJobRecord>) -> Result<
             }
         }
     };
-    let mut early = jobs
-        .iter()
-        .filter(|job| builtin::plugin(&job.plugin_id).is_some_and(|p| p.execution_order() < 100))
-        .cloned()
-        .collect::<Vec<_>>();
-    early.sort_by_key(|job| {
-        builtin::plugin(&job.plugin_id)
-            .map(|p| p.execution_order())
-            .unwrap_or(100)
-    });
-    let python = jobs
-        .iter()
-        .filter(|job| builtin::plugin(&job.plugin_id).is_none())
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut late = jobs
-        .iter()
-        .filter(|job| builtin::plugin(&job.plugin_id).is_some_and(|p| p.execution_order() >= 100))
-        .cloned()
-        .collect::<Vec<_>>();
-    late.sort_by_key(|job| {
-        builtin::plugin(&job.plugin_id)
-            .map(|p| p.execution_order())
-            .unwrap_or(100)
-    });
-    let mut dependency_failed = false;
-    for job in early {
-        dependency_failed |= !execute_stage(&context, vec![job], dependency_failed).await?;
-    }
-    dependency_failed |= !execute_stage(&context, python, dependency_failed).await?;
-    // A real barrier: all analyzer jobs finish before post-processing begins.
-    for job in late {
-        dependency_failed |= !execute_stage(&context, vec![job], dependency_failed).await?;
-    }
-    Ok(())
-}
-
-async fn execute_stage(
-    context: &RunContext,
-    jobs: Vec<PluginJobRecord>,
-    dependency_failed: bool,
-) -> Result<bool, String> {
-    let mut handles = Vec::new();
-    let mut failure = None;
-    for job in jobs {
-        let job_control = context
-            .manager
-            .job_control(&job.id)
-            .ok_or("Plugin job control unavailable")?;
-        let cancelled = context.control.cancelled.load(Ordering::Acquire)
-            || job_control.cancelled.load(Ordering::Acquire);
-        if dependency_failed || cancelled {
-            let status = if dependency_failed && !cancelled {
-                "failed"
-            } else {
-                "cancelled"
-            };
-            let reason = if status == "failed" {
-                "A required earlier stage failed."
-            } else {
-                "Plugin run cancelled."
-            };
-            if let Err(error) = set_status(&context.pool, &job.id, status, Some(reason)).await {
-                failure = Some(error);
-            } else if let Err(error) = emit_job(context, &job.id).await {
-                failure = Some(error);
-            }
-            context
-                .admission
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&job.id);
-            continue;
-        }
-        let workload = if builtin::plugin(&job.plugin_id)
-            .and_then(|p| p.output_directory_name())
-            .is_some()
-        {
-            Workload::Disk
-        } else {
-            Workload::Cpu
-        };
-        let worker_context = context.clone();
-        let job_id = job.id.clone();
-        let receiver = context.manager.enqueue_job(
-            context.request.priority,
-            workload,
-            &context.control,
-            &job_control,
-            async move { execute_job(worker_context, job).await },
-        );
-        handles.push((job_id, receiver));
-    }
-    let mut successful = !dependency_failed;
-    // Always drain every handle; a failed job must not detach its siblings from the coordinator.
-    for (id, handle) in handles {
-        if let Err(error) = handle.await.unwrap_or_else(|e| Err(e.to_string())) {
-            let persistence = set_status(&context.pool, &id, "failed", Some(&error)).await;
-            failure = Some(persistence.err().unwrap_or(error));
-        }
-        match load_plugin_job(&context.pool, &id).await {
-            Ok(job) => {
-                successful &= job.status == "complete";
-                let _ = context.app.emit("plugin-job-updated", &job);
-            }
-            Err(error) => {
-                successful = false;
-                failure = Some(error);
-            }
-        }
-    }
-    if let Some(error) = failure {
-        return Err(error);
-    }
-    Ok(successful)
+    stages::execute(
+        stages::Context {
+            manager: &context.manager,
+            pool: &context.pool,
+            control: &context.control,
+            priority: context.request.priority,
+            admission: &context.admission,
+        },
+        jobs,
+        |job| execute_job(context.clone(), job),
+        |job| {
+            let _ = context.app.emit("plugin-job-updated", job);
+        },
+    )
+    .await
 }
 
 async fn execute_job(context: RunContext, job: PluginJobRecord) -> Result<(), String> {
-    // Release this job's queue capacity on success, failure, cancellation, or unwind.
-    let _admission = context
-        .admission
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&job.id);
     if is_plugin_job_cancelled(Some(&job.id))? {
         set_status(
             &context.pool,
@@ -412,7 +304,12 @@ async fn execute_plugin(
             .plugins
             .get(&job.plugin_id)
             .cloned()
-            .ok_or("Plugin is no longer installed")?;
+            .ok_or_else(|| {
+                format!(
+                    "Plugin '{}' is not installed or has an invalid manifest.",
+                    job.plugin_id
+                )
+            })?;
         let root = python_runtime_directory(&context.app)?;
         let run_id = context.run_id.clone();
         let cancel_id = job.id.clone();
